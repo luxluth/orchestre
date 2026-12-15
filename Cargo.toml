@@ -16,7 +16,6 @@ bincode = { git = "https://git.sr.ht/~stygianentity/bincode" }
 dirs = "7.0.0"
 env_logger = "0.11"
 fuzzy-matcher = "0.3.7"
-glob = "0.3.4"
 lofty = "0.26"
 log = "0.4"
 md5 = "0.8"

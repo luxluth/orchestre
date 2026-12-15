@@ -1,5 +1,4 @@
 use std::{
-    path::PathBuf,
     sync::{Arc, atomic::AtomicU64, mpsc::Sender},
     time::Duration,
 };
@@ -124,11 +123,31 @@ fn update(state: &mut Supervisor, msg: AppMsg) {
                 state.orchestra = Some(orch.clone());
                 sort_songs(state);
                 sort_albums(state);
-                state.current_page = Page::Library;
+
+                // `Ready` also arrives when the library changes under a
+                // running UI (startup rescan): drop ids that no longer exist
+                // and only leave the current page if it has to.
+                let guard = orch.load();
+                let library = &mut state.library;
+                if library.hovered_song.is_some_and(|id| guard.get_song(&id).is_none()) {
+                    library.hovered_song = None;
+                }
+                if library.hovered_album.is_some_and(|id| guard.get_album(&id).is_none()) {
+                    library.hovered_album = None;
+                }
+                let album_gone = guard.get_album(&state.album_page.album_id).is_none();
+                match state.current_page {
+                    Page::Landing => state.current_page = Page::Library,
+                    Page::Album if album_gone => state.current_page = Page::Library,
+                    Page::Library | Page::Album => {}
+                }
             }
             OrchestraMsg::NeedIndexing => {
                 state.landing.is_indexing = false;
-                // let _ = state.mu_sx.send(MuCommand::StartIndexing);
+            }
+            OrchestraMsg::IndexingStarted => {
+                state.landing.is_indexing = true;
+                state.landing.error = None;
             }
             OrchestraMsg::Indexing(file_path) => {
                 state.landing.log = Some(format!("+ {}", file_path.as_os_str().to_string_lossy()))
@@ -136,18 +155,41 @@ fn update(state: &mut Supervisor, msg: AppMsg) {
         },
         AppMsg::Landing(lmsg) => match lmsg {
             LandingMsg::StartIndexing => {
-                let path = PathBuf::from(&state.landing.music_dir);
-                if path.exists() && path.is_dir() {
+                let dirs = &state.landing.music_dirs;
+                if dirs.is_empty() {
+                    state.landing.error = Some("Add at least one folder to index".into());
+                } else if let Some(missing) = dirs.iter().find(|d| !d.is_dir()) {
+                    state.landing.error =
+                        Some(format!("Folder not found: {}", missing.to_string_lossy()));
+                } else {
                     state.landing.is_indexing = true;
                     state.landing.error = None;
-                    let _ = state.mu_sx.send(MuCommand::StartIndexing(path));
-                } else {
-                    state.landing.error = Some("Directory does not exist or is invalid".into());
+                    let _ = state.mu_sx.send(MuCommand::SetMusicDirs(dirs.clone()));
                 }
             }
             LandingMsg::FolderPicked(folder) => {
-                state.landing.music_dir = folder.as_os_str().to_string_lossy().to_string();
+                if !state.landing.music_dirs.contains(&folder) {
+                    state.landing.music_dirs.push(folder);
+                }
                 state.landing.error = None;
+            }
+            LandingMsg::RemoveFolder(index) => {
+                if index < state.landing.music_dirs.len() {
+                    state.landing.music_dirs.remove(index);
+                }
+                // Rows below shifted up; the next hover event sets it again.
+                state.landing.hovered_folder = None;
+                state.landing.error = None;
+            }
+            LandingMsg::HoverFolder(index) => {
+                state.landing.hovered_folder = Some(index);
+            }
+            LandingMsg::HoverFolderQuit(index) => {
+                // Moving between rows may deliver the new row's HoverIn
+                // first: only clear if this row is still the hovered one.
+                if state.landing.hovered_folder == Some(index) {
+                    state.landing.hovered_folder = None;
+                }
             }
             LandingMsg::PickFolder => {
                 let _ = state.mu_sx.send(MuCommand::PickFolder(|path| {

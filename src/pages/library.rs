@@ -412,7 +412,7 @@ fn hovered_song_card(
 
     column((
         state.hovered_song.as_ref().and_then(|id| {
-            let song = guard.get_song(id).unwrap();
+            let song = guard.get_song(id)?;
             let album_id = song.album?;
             let album = guard.get_album(&album_id)?;
             let cover_id = album.cover.as_ref()?;
@@ -457,7 +457,7 @@ fn hovered_song_card(
             ),
         ),
         state.hovered_song.as_ref().and_then(|id| {
-            let song = guard.get_song(id).unwrap();
+            let song = guard.get_song(id)?;
             let album_id = song.album?;
             let album = guard.get_album(&album_id)?;
 

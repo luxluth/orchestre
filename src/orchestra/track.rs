@@ -30,6 +30,11 @@ pub enum Id {
 }
 
 impl Id {
+    /// A stable id derived from content (md5 of `data`).
+    pub fn from_bytes<T: AsRef<[u8]>>(data: T) -> Id {
+        Id::Digest(Digest(md5::compute(data).0))
+    }
+
     pub fn digest(&self) -> Option<md5::Digest> {
         match self {
             Id::Digest(Digest(data)) => Some(md5::Digest(data.clone())),
@@ -38,7 +43,7 @@ impl Id {
     }
 }
 
-#[derive(Debug, Clone, Decode, Encode)]
+#[derive(Debug, Clone, PartialEq, Eq, Decode, Encode)]
 pub struct Artist {
     pub id: Id,
     pub name: String,
@@ -149,7 +154,7 @@ impl std::fmt::Display for Timestamp {
     }
 }
 
-#[derive(Debug, Decode, Encode, Clone)]
+#[derive(Debug, Decode, Encode, Clone, PartialEq, Eq)]
 pub struct Album {
     pub id: Id,
     pub name: String,
@@ -178,7 +183,7 @@ impl Album {
     }
 }
 
-#[derive(Default, Debug, Decode, Encode, Clone)]
+#[derive(Default, Debug, Decode, Encode, Clone, PartialEq)]
 pub struct Cover {
     pub id: Id,
     pub ext: String,
@@ -209,28 +214,6 @@ impl Cover {
     }
 }
 
-#[derive(Default, Clone)]
-pub struct IdStore {
-    current: usize,
-}
-
-impl std::fmt::Debug for IdStore {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "IdStore({})", self.current)
-    }
-}
-
-impl IdStore {
-    pub fn next(&mut self) -> Id {
-        self.current += 1;
-        return Id::Number(self.current);
-    }
-
-    pub fn digest<T: AsRef<[u8]>>(&self, data: T) -> Id {
-        return Id::Digest(Digest(md5::compute(data).0));
-    }
-}
-
 #[derive(Default, Decode, Encode, Debug, Clone)]
 pub struct MusicCollection {
     pub artists: HashMap<Id, Artist>,
@@ -245,6 +228,15 @@ impl MusicCollection {
             index: Di::new(0.9),
             ..Default::default()
         }
+    }
+
+    /// Whether both collections hold the same library. The search index is
+    /// derived from the rest, so it is not compared.
+    pub fn same_library(&self, other: &MusicCollection) -> bool {
+        self.songs == other.songs
+            && self.albums == other.albums
+            && self.artists == other.artists
+            && self.covers == other.covers
     }
 }
 

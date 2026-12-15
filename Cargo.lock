@@ -3103,7 +3103,6 @@ dependencies = [
  "dirs",
  "env_logger",
  "fuzzy-matcher",
- "glob",
  "image",
  "kmeans_colors",
  "lofty",

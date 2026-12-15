@@ -1,20 +1,21 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use mtk::{
-    AlignItems, AlignSelf, Edges, JustifyContent, Lens, ObjectFit, PositionStrategy, Size, Style,
+    AlignItems, Color, AlignSelf, Edges, JustifyContent, Lens, ObjectFit, PositionStrategy, Size, Style,
     SvgData, TextStyle,
     animation::Curve,
-    clr,
-    text_property::FontWeight,
+    clr, switch,
+    text_property::{Alignment, FontWeight},
     ui::{
         EventKind, View, ViewEventExt, ViewStyleExt,
-        widgets::{column, progress_bar, row, svg, text},
+        widgets::{column, container, progress_bar, row, svg, text},
     },
 };
 
 use crate::{
     fonts::Font::{InterVariable, Iosevka},
-    icons::{CHECK, FOLDER},
+    icons::{CHECK, FOLDER, X},
+    orchestra::config::Config,
     pages::Theme,
 };
 
@@ -22,7 +23,11 @@ const BANNER: &'static str = include_str!("../assets/banner.svg");
 
 #[derive(Lens, Clone, Debug)]
 pub struct LandingState {
-    pub music_dir: String,
+    /// Folders to index, as edited on this page. Saved to the config when
+    /// indexing starts.
+    pub music_dirs: Vec<PathBuf>,
+    /// Row under the mouse; its remove button is shown.
+    pub hovered_folder: Option<usize>,
     pub is_indexing: bool,
     pub log: Option<String>,
     pub error: Option<String>,
@@ -30,13 +35,19 @@ pub struct LandingState {
 
 impl Default for LandingState {
     fn default() -> Self {
-        let default_dir = dirs::audio_dir()
-            .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join("Music"))
-            .to_string_lossy()
-            .to_string();
+        let mut music_dirs = Config::load().music_dirs;
+        if music_dirs.is_empty() {
+            // First run: suggest the usual music folder if there is one.
+            let default_dir = dirs::audio_dir()
+                .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join("Music"));
+            if default_dir.is_dir() {
+                music_dirs.push(default_dir);
+            }
+        }
 
         Self {
-            music_dir: default_dir,
+            music_dirs,
+            hovered_folder: None,
             is_indexing: false,
             log: None,
             error: None,
@@ -49,68 +60,204 @@ pub enum LandingMsg {
     StartIndexing,
     PickFolder,
     FolderPicked(PathBuf),
+    RemoveFolder(usize),
+    HoverFolder(usize),
+    /// The mouse left this row.
+    HoverFolderQuit(usize),
 }
 
-pub fn music_dir_component(
-    music_dir: &str,
+fn icon(data: &str, color: Color, size: u32) -> impl View<LandingState, Message = LandingMsg> + use<> {
+    svg(SvgData::from_str_with_color(data, color).unwrap())
+        .fit(ObjectFit::Contain)
+        .style(Style::new().width(Size::Fixed(size)).height(Size::Fixed(size)))
+}
+
+/// One configured folder, laid out like a library song row: number, folder
+/// name in place of the title, parent path in place of the artist.
+fn folder_row(
+    index: usize,
+    dir: &Path,
+    is_hovered: bool,
     theme: Theme,
 ) -> impl View<LandingState, Message = LandingMsg> + use<> {
+    let name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| dir.to_string_lossy().into_owned());
+    let parent = dir
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
     row((
-        svg(SvgData::from_str_with_color(FOLDER, theme.fg().with_alpha(150)).unwrap())
-            .fit(ObjectFit::Contain)
-            .style(Style::new().width(Size::Fixed(24)).height(Size::Fixed(24))),
-        column((
-            text("Click to choose the folder to index").style(
-                Style::new().set_text_style(
+        text(&format!("{}", index + 1)).style(
+            Style::new()
+                .width(Size::Fixed(28))
+                .set_text_style(
                     TextStyle::new()
-                        .font_family(InterVariable.name())
-                        .color(theme.fg())
-                        .font_weight(FontWeight::BOLD),
+                        .font_size(14.)
+                        .color(theme.fg().with_alpha(180))
+                        .font_weight(FontWeight::BOLD)
+                        .alignment(Alignment::Center)
+                        .font_family(Iosevka.name()),
                 ),
+        ),
+        text(&name).style(
+            Style::new().set_text_style(
+                TextStyle::new()
+                    .font_size(14.)
+                    .color(theme.fg())
+                    .font_family(InterVariable.name()),
             ),
-            text(music_dir).style(Style::new().set_text_style(TextStyle {
-                color: theme.fg().with_alpha(125),
-                font_family: Iosevka.name(),
-                font_size: 13.0,
-                vertical_alignment: mtk::style::VerticalAlignment::Center,
-                ..Default::default()
-            })),
-        )),
-        row((
-            svg(SvgData::from_str_with_color(CHECK, theme.bg()).unwrap())
-                .fit(ObjectFit::Contain)
-                .style(Style::new().width(Size::Fixed(18)).height(Size::Fixed(18))),
-        ))
-        .on_event(EventKind::Click, |_| Some(LandingMsg::StartIndexing))
+        ),
+        text(&parent).style(
+            Style::new().flex_grow(1.).set_text_style(
+                TextStyle::new()
+                    .font_size(13.)
+                    .color(theme.fg().with_alpha(150))
+                    .italic()
+                    .font_family(Iosevka.name()),
+            ),
+        ),
+        // Fixed-size slot so the row keeps its height when the button hides.
+        container((switch! {
+            if is_hovered => container((icon(X, theme.fg(), 14),))
+                .on_event(EventKind::Click, move |_| Some(LandingMsg::RemoveFolder(index)))
+                .style(
+                    Style::new()
+                        .padding(Edges::all(4.))
+                        .corner_radius(50.)
+                        .bg_color(clr!(ll_blue).with_alpha(38))
+                        .on_hover(|s| s.bg_color(clr!(ll_blue).with_alpha(70)))
+                        .on_active(|s| s.scale(0.92))
+                        .transition_all(100., Curve::ease_in_out()),
+                ),
+            else => text(""),
+        },))
         .style(
             Style::new()
-                .height(Size::Fill)
-                .width(Size::Fixed(36))
-                .update_constraints(|c| c.aspect_ratio = 1.0)
-                .corner_radius(4.)
-                .justify_content(JustifyContent::Center)
+                .width(Size::Fixed(22))
+                .height(Size::Fixed(22))
                 .align_items(AlignItems::Center)
-                .bg_color(theme.fg())
-                .padding(Edges::all(10.))
-                .on_active(|s| s.scale(0.97))
-                .transition_all(140.0, Curve::ease_out()),
+                .justify_content(JustifyContent::Center),
         ),
     ))
-    .on_event(EventKind::Click, |_| Some(LandingMsg::PickFolder))
+    .on_event(EventKind::HoverIn, move |_| Some(LandingMsg::HoverFolder(index)))
+    .on_event(EventKind::HoverOut, move |_| Some(LandingMsg::HoverFolderQuit(index)))
+    .style(
+        Style::new()
+            .border(1.0, theme.teal_gray())
+            .corner_radius(4.0)
+            .width(Size::Fill)
+            .align_items(AlignItems::Center)
+            .gap(14.0)
+            .padding(Edges::all(7.0))
+            .on_hover(|s| s.border(1.0, theme.teal_gray_accent())),
+    )
+}
+
+/// A pill button in the style of the library's filter tabs.
+fn pill(
+    leading: &str,
+    content: &str,
+    active: bool,
+    theme: Theme,
+    msg: LandingMsg,
+) -> impl View<LandingState, Message = LandingMsg> + use<> {
+    let (fg, bg) = if active {
+        (clr!(white), clr!(ll_blue))
+    } else {
+        (theme.fg(), clr!(ll_blue).with_alpha(38))
+    };
+
+    row((
+        icon(leading, fg, 18),
+        text(content).style(
+            Style::new().set_text_style(
+                TextStyle::new()
+                    .font_size(16.)
+                    .font_weight(FontWeight::BOLD)
+                    .font_family(InterVariable.name())
+                    .color(fg),
+            ),
+        ),
+    ))
+    .on_event(EventKind::Click, move |_| Some(msg.clone()))
     .style(
         Style::new()
             .align_items(AlignItems::Center)
-            .gap(10.0)
-            .padding(Edges::symmetric(8.0, 10.0))
-            .bg_color(theme.border())
-            .border(1.0, theme.fg().with_alpha(80))
-            .corner_radius(12.0)
-            .on_hover(|s| {
-                s.bg_color(theme.border_accent())
-                    .border(1.0, theme.fg().with_alpha(90))
-            })
-            .on_active(|s| s.scale(0.97))
-            .transition_all(140.0, Curve::ease_out()),
+            .gap(6.)
+            .padding(Edges::symmetric(18., 6.))
+            .corner_radius(40.)
+            .bg_color(bg)
+            .on_active(|s| s.scale(0.96))
+            .transition_all(100., Curve::ease_in_out()),
+    )
+}
+
+/// The list of folders to index, plus "Add folder" and "Index library".
+pub fn music_dirs_component(
+    music_dirs: &[PathBuf],
+    hovered_folder: Option<usize>,
+    theme: Theme,
+) -> impl View<LandingState, Message = LandingMsg> + use<> {
+    let rows: Vec<_> = music_dirs
+        .iter()
+        .enumerate()
+        .map(|(i, dir)| folder_row(i, dir, hovered_folder == Some(i), theme))
+        .collect();
+
+    column((
+        column((
+            text("Music folders").style(
+                Style::new().set_text_style(
+                    TextStyle::new()
+                        .font_size(20.)
+                        .font_weight(FontWeight::BOLD)
+                        .font_family(InterVariable.name())
+                        .color(theme.fg()),
+                ),
+            ),
+            text("Everything inside these folders makes up your library.")
+                .style(Style::new().apply(theme.subtitle(None))),
+        ))
+        .style(Style::new().gap(2.0)),
+        music_dirs.is_empty().then_some(
+            text("No folder yet, add one to get started.").style(
+                Style::new()
+                    .width(Size::Fill)
+                    .padding(Edges::all(7.0))
+                    .border(1.0, theme.teal_gray())
+                    .corner_radius(4.0)
+                    .set_text_style(
+                        TextStyle::new()
+                            .font_size(14.)
+                            .color(theme.fg().with_alpha(150))
+                            .italic()
+                            .alignment(Alignment::Center)
+                            .font_family(InterVariable.name()),
+                    ),
+            ),
+        ),
+        column(rows).style(Style::new().width(Size::Fill).gap(6.0)),
+        row((
+            pill(FOLDER, "Add folder", false, theme, LandingMsg::PickFolder),
+            pill(CHECK, "Index library", true, theme, LandingMsg::StartIndexing),
+        ))
+        .style(
+            Style::new()
+                .width(Size::Fill)
+                .align_items(AlignItems::Center)
+                .justify_content(JustifyContent::SpaceBetween),
+        ),
+    ))
+    .style(
+        Style::new()
+            .width(Size::Fixed(560))
+            .gap(16.0)
+            .padding(Edges::all(20.0))
+            .bg_color(theme.bg())
+            .corner_radius(12.0),
     )
 }
 
@@ -128,7 +275,7 @@ pub fn render(
                     .height(Size::Fixed(120))
                     .align_self(AlignSelf::Center),
             ),
-        (!state.is_indexing).then_some(music_dir_component(&state.music_dir, theme)),
+        (!state.is_indexing).then_some(music_dirs_component(&state.music_dirs, state.hovered_folder, theme)),
         state.is_indexing.then_some(
             column((progress_bar(0.0)
                 .indeterminate(true)

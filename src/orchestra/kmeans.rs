@@ -6,7 +6,7 @@ use kmeans_colors::get_kmeans_hamerly;
 use mtk::{Color, rgb};
 use palette::{FromColor, IntoColor, Lab, Srgb};
 
-#[derive(Debug, Clone, Copy, Encode, Decode)]
+#[derive(Debug, Clone, Copy, PartialEq, Encode, Decode)]
 pub struct Swatch {
     pub r: u8,
     pub g: u8,

@@ -213,7 +213,7 @@ fn songs_section(
         .filter_map(|sid| guard.get_song(sid))
         .collect();
 
-    songs.sort_by_key(|s| s.track);
+    songs.sort_by_key(|s| (s.disc, s.track));
 
     let songs: Vec<_> = songs
         .iter()
