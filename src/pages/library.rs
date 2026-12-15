@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use mtk::{
-    AlignItems, Color, Edges, FlexDirection, FlexWrap, JustifyContent, Lens, Motion, ObjectFit, Overflow,
+    AlignItems, Color, Edges, FlexDirection, FlexWrap, GridTrack, JustifyContent, Lens, Motion, ObjectFit, Overflow,
     ScrollOffset, ScrollbarStyle, Size, Style, SvgData, TextSpan, TextStyle, TransitionProperty,
     VerticalAlignment,
     animation::{Curve, Keyframes, Repeat},
@@ -777,7 +777,6 @@ pub fn albums_list(
     const ITEM_HEIGHT: f32 = 50.0;
 
     let orch_clone = orchestra.clone();
-    let haid = state.hovered_album;
 
     let scrollbar_style = ScrollbarStyle {
         thumb_color: clr!(ll_blue),
@@ -791,12 +790,7 @@ pub fn albums_list(
     virtual_list_count(album_count, ITEM_HEIGHT, move |i| {
         let start = i * 2;
         let end = (start + 2).min(albums_clone.len());
-        container((album_pair(
-            &albums_clone[start..end],
-            haid,
-            &orch_clone,
-            theme,
-        ),))
+        container((album_pair(&albums_clone[start..end], &orch_clone, theme),))
         .style(
             Style::new()
                 .width(Size::Percent(1.0))
@@ -819,29 +813,30 @@ pub fn albums_list(
     .on_scroll(|_, s| Some(LibraryMsg::SetListRunOffset(s.scroll_pct())))
 }
 
+/// One row of the albums list: the list is virtualized one row at a time,
+/// so each row lays out its albums on a two-column grid.
 pub fn album_pair(
     albums: &[Id],
-    haid: Option<Id>,
     orchestra: &Arc<Orchestra>,
     theme: Theme,
 ) -> impl View<LibraryState, Message = LibraryMsg> + use<> {
     let pills: Vec<_> = albums
         .iter()
         .filter_map(|id| orchestra.get_album(id))
-        .map(|album| album_pill(album, haid, orchestra, theme))
+        .map(|album| album_pill(album, orchestra, theme))
         .collect();
 
-    row(pills).style(
+    container(pills).style(
         Style::new()
+            .grid_columns(GridTrack::repeat(2, GridTrack::Fr(1.)))
+            .column_gap(10.)
             .width(Size::Percent(1.0))
-            .height(Size::Percent(1.0))
-            .gap(10.),
+            .height(Size::Percent(1.0)),
     )
 }
 
 pub fn album_pill(
     album: &Album,
-    haid: Option<Id>,
     orchestra: &Arc<Orchestra>,
     theme: Theme,
 ) -> impl View<LibraryState, Message = LibraryMsg> + use<> {
@@ -886,9 +881,8 @@ pub fn album_pill(
             .gap(12.)
             .overflow(Overflow::Hidden)
             .align_items(AlignItems::Center)
-            .width(Size::Percent(0.5))
-            .height(Size::Percent(1.0))
-            .flex_shrink(1.0)
+            .width(Size::Fill)
+            .height(Size::Fill)
             .on_hover(|s| s.border(1.0, theme.teal_gray_accent())),
     )
     .on_event(EventKind::HoverIn, move |_| {
