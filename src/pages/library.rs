@@ -394,10 +394,11 @@ fn hovered_album_card(
     container((text("iuezduiezhdeziu"),)).style(
         Style::new()
             .width(Size::Percent(0.4))
-            .height(Size::Fill)
+            .height(Size::Percent(0.8))
             .padding(Edges::all(10.))
             .gap(10.)
-            .bg_color(clr!(red)),
+            .corner_radius(12.)
+            .border(2., theme.fg().with_alpha(38)),
     )
 }
 
