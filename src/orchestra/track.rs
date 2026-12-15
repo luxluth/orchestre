@@ -24,7 +24,6 @@ impl Debug for Digest {
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Hash, Default, Decode, Encode)]
 pub enum Id {
     Digest(Digest),
-    Number(usize),
     #[default]
     Unresolved,
 }

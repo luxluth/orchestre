@@ -10,6 +10,7 @@ use track::{Album, Artist, Cover, Id, IdKey, MusicCollection, Song};
 
 
 pub mod audio;
+pub mod cache;
 pub mod config;
 pub mod di;
 pub mod indexer;
@@ -69,14 +70,14 @@ impl Orchestra {
         let Ok(buf) = fs::read(Utils::cache_path()) else {
             return false;
         };
-        match bincode::decode_from_slice(&buf, bincode::config::standard()) {
-            Ok((collection, _)) => {
+        match cache::decode(&buf) {
+            Ok(collection) => {
                 self.collection = collection;
                 self.search_index = OnceLock::new();
                 true
             }
             Err(e) => {
-                log::warn!("library cache is unreadable, a re-index is needed: {e}");
+                log::warn!("library cache not usable, a re-index is needed: {e}");
                 self.collection = MusicCollection::new();
                 false
             }
@@ -86,8 +87,7 @@ impl Orchestra {
     /// Writes the collection to the cache. The data goes to a temporary file
     /// first, so a crash mid-write never leaves a truncated cache behind.
     pub fn save(&self) -> std::io::Result<()> {
-        let data = bincode::encode_to_vec(&self.collection, bincode::config::standard())
-            .map_err(std::io::Error::other)?;
+        let data = cache::encode(&self.collection).map_err(std::io::Error::other)?;
         let cache_path = Utils::cache_path();
         let tmp_path = cache_path.with_extension("tmp");
         let mut f = fs::File::create(&tmp_path)?;
