@@ -2,9 +2,11 @@ use std::{
     fs::{self, DirBuilder},
     io::Write,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
-use track::{Album, Artist, Cover, Id, MusicCollection, Song};
+use di::Di;
+use track::{Album, Artist, Cover, Id, IdKey, MusicCollection, Song};
 
 
 pub mod audio;
@@ -47,6 +49,8 @@ impl Utils {
 #[derive(Debug, Clone)]
 pub struct Orchestra {
     pub collection: MusicCollection,
+    /// Built on first use from `collection`; never cached on disk.
+    search_index: OnceLock<Di<IdKey>>,
 
     __default_cover: Cover,
 }
@@ -55,6 +59,7 @@ impl Orchestra {
     pub fn new() -> Self {
         Self {
             collection: MusicCollection::new(),
+            search_index: OnceLock::new(),
             __default_cover: Cover::new(Id::Unresolved, &lofty::picture::MimeType::Png),
         }
     }
@@ -67,6 +72,7 @@ impl Orchestra {
         match bincode::decode_from_slice(&buf, bincode::config::standard()) {
             Ok((collection, _)) => {
                 self.collection = collection;
+                self.search_index = OnceLock::new();
                 true
             }
             Err(e) => {
@@ -97,12 +103,20 @@ impl Orchestra {
         let collection = indexer::build_collection(dirs, &self.collection, on_progress);
         let mut orchestra = Orchestra {
             collection,
+            search_index: OnceLock::new(),
             __default_cover: self.__default_cover.clone(),
         };
         if orchestra.__default_cover.swatches.is_empty() {
             orchestra.save_or_load_default_cover();
         }
         orchestra
+    }
+
+    /// The search index, built the first time it is asked for.
+    #[allow(dead_code)] // no search UI yet
+    pub fn search_index(&self) -> &Di<IdKey> {
+        self.search_index
+            .get_or_init(|| indexer::build_search_index(&self.collection))
     }
 
     pub fn get_artist_id_by_name(&self, name: &str) -> Option<Id> {

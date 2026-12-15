@@ -30,6 +30,7 @@ use lofty::{
 };
 use super::{
     Utils, kmeans,
+    di::Di,
     track::{Album, Artist, Cover, Id, IdKey, MusicCollection, Song, Timestamp},
 };
 
@@ -89,10 +90,6 @@ pub fn build_collection(
     builder.finish(previous)
 }
 
-// ---------------------------------------------------------------------------
-// Scanning
-// ---------------------------------------------------------------------------
-
 /// Recursively lists audio files under `roots`, sorted for a deterministic
 /// result. Follows symlinks but never visits the same directory, or lists the
 /// same file, twice.
@@ -146,10 +143,6 @@ fn is_audio(path: &Path) -> bool {
         .first()
         .is_some_and(|m| m.type_() == mime_guess::mime::AUDIO)
 }
-
-// ---------------------------------------------------------------------------
-// Reading tags
-// ---------------------------------------------------------------------------
 
 /// Everything the library needs from one file. Picture bytes are deliberately
 /// not kept: an album's cover is embedded in every one of its tracks.
@@ -292,10 +285,6 @@ fn pick_cover(tag: &Tag) -> Option<&Picture> {
         .find_map(|&kind| tag.get_picture_type(kind))
 }
 
-// ---------------------------------------------------------------------------
-// Assembling the collection
-// ---------------------------------------------------------------------------
-
 struct Builder {
     collection: MusicCollection,
     /// Albums that have a cover, with the track to extract it from.
@@ -315,7 +304,6 @@ impl Builder {
     fn artist(&mut self, name: &str) -> Id {
         let id = artist_id(name);
         if !self.collection.artists.contains_key(&id) {
-            self.collection.index.insert(name, IdKey::ArtistName(id));
             self.collection.artists.insert(
                 id,
                 Artist {
@@ -336,7 +324,6 @@ impl Builder {
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default()
         });
-        self.collection.index.insert(&title, IdKey::SongTitle(id));
 
         let artists: Vec<Id> = meta.artists.iter().map(|a| self.artist(a)).collect();
 
@@ -371,7 +358,6 @@ impl Builder {
         let artist = self.artist(&album_artist_name);
 
         if !self.collection.albums.contains_key(&id) {
-            self.collection.index.insert(name, IdKey::AlbumName(id));
             let mut album = Album::new(id);
             album.name = name.to_string();
             album.artist = Some(artist);
@@ -424,7 +410,6 @@ impl Builder {
         }
 
         prune_cover_store(&self.collection);
-        self.collection.index.finalize();
         self.collection
     }
 }
@@ -512,9 +497,24 @@ fn prune_cover_store(collection: &MusicCollection) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Parallelism
-// ---------------------------------------------------------------------------
+/// Builds the search index over song titles, album names and artist names.
+/// It is derived data, never stored in the cache.
+pub fn build_search_index(collection: &MusicCollection) -> Di<IdKey> {
+    let mut index = Di::new();
+    for (id, artist) in &collection.artists {
+        if artist.name != UNKNOWN_ARTIST {
+            index.insert(&artist.name, IdKey::ArtistName(*id));
+        }
+    }
+    for (id, album) in &collection.albums {
+        index.insert(&album.name, IdKey::AlbumName(*id));
+    }
+    for (id, song) in &collection.songs {
+        index.insert(&song.title, IdKey::SongTitle(*id));
+    }
+    index.finalize();
+    index
+}
 
 /// Maps `f` over `items` on all cores, keeping the input order.
 fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
@@ -638,6 +638,19 @@ mod tests {
 
         assert!(second.same_library(&first), "an unchanged rescan must be a no-op");
 
+        let encoded = bincode::encode_to_vec(&second, bincode::config::standard()).unwrap();
+        eprintln!("encoded cache: {} KiB", encoded.len() / 1024);
+
+        let index = build_search_index(&second);
+        let some_title = &second.songs.values().next().unwrap().title;
+        let hits = index.search(some_title, 5);
+        assert!(
+            hits.iter().any(|(keys, _)| keys
+                .iter()
+                .any(|k| matches!(k, IdKey::SongTitle(id) if &second.songs[id].title == some_title))),
+            "searching a title must find that song"
+        );
+
         // Deleting a file must be noticed. Done on copies inside the temp dir.
         let copies = cache.join("music");
         fs::create_dir_all(&copies).unwrap();
@@ -662,4 +675,5 @@ mod tests {
         assert_eq!(out, input.iter().map(|x| x * 2).collect::<Vec<_>>());
     }
 }
+
 

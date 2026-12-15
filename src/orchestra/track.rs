@@ -10,7 +10,7 @@ use lofty::picture::MimeType;
 
 use crate::orchestra::kmeans::Swatch;
 
-use super::{Utils, di::Di};
+use super::Utils;
 
 #[derive(PartialEq, Eq, Clone, Copy, Hash, Default, Decode, Encode)]
 pub struct Digest(pub [u8; 16]);
@@ -220,18 +220,13 @@ pub struct MusicCollection {
     pub albums: HashMap<Id, Album>,
     pub songs: HashMap<Id, Song>,
     pub covers: HashMap<Id, Cover>,
-    pub index: Di<IdKey>,
 }
 impl MusicCollection {
     pub fn new() -> Self {
-        MusicCollection {
-            index: Di::new(0.9),
-            ..Default::default()
-        }
+        MusicCollection::default()
     }
 
-    /// Whether both collections hold the same library. The search index is
-    /// derived from the rest, so it is not compared.
+    /// Whether both collections hold the same library.
     pub fn same_library(&self, other: &MusicCollection) -> bool {
         self.songs == other.songs
             && self.albums == other.albums
