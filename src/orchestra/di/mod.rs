@@ -372,11 +372,23 @@ mod tests {
 
     #[test]
     fn exact_common_word_beats_fuzzy_rare_word() {
-        let di = index(&["MY, Lover", "LOVE YOU", "Love Lies", "Certified Lover Boy", "Lovesick"]);
+        let di = index(&[
+            "MY, Lover",
+            "LOVE YOU",
+            "Love Lies",
+            "Certified Lover Boy",
+            "Lovesick",
+        ]);
         let r = top(&di, "love");
         assert!(r[0] == "LOVE YOU" || r[0] == "Love Lies", "{r:?}");
 
-        let di = index(&["Theodora", "Them Changes", "The Temptations", "The Weeknd", "These Arms"]);
+        let di = index(&[
+            "Theodora",
+            "Them Changes",
+            "The Temptations",
+            "The Weeknd",
+            "These Arms",
+        ]);
         assert!(top(&di, "the")[0].starts_with("The "));
     }
 

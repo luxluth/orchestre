@@ -8,7 +8,6 @@ use std::{
 use di::Di;
 use track::{Album, Artist, Cover, Id, IdKey, MusicCollection, Song};
 
-
 pub mod audio;
 pub mod cache;
 pub mod config;
@@ -149,7 +148,10 @@ impl Orchestra {
 
         if !cover_path.exists() {
             if let Err(e) = fs::write(&cover_path, IMAGE_FRAME_39) {
-                log::error!("cannot write default cover to {}: {e}", cover_path.display());
+                log::error!(
+                    "cannot write default cover to {}: {e}",
+                    cover_path.display()
+                );
             }
         }
 

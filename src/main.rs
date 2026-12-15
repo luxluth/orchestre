@@ -3,8 +3,6 @@ use std::{
     time::Duration,
 };
 
-use arc_swap::ArcSwap;
-
 mod fonts;
 mod icons;
 mod orchestra;
@@ -20,8 +18,8 @@ use crate::{
     orchestra::{
         Orchestra,
         audio::{GlobalPlayerCmd, MusicPlayer, PlayerMsg},
-        mu_thread::{AppMsg, Mu, MuCommand, OrchestraMsg},
-        track::{Album, Song},
+        mu_thread::{Mu, MuCommand, OrchestraMsg},
+        track::{Album, Id, Song},
     },
     pages::{
         Theme,
@@ -30,6 +28,27 @@ use crate::{
         library::{FilterTag, LibraryMsg, LibraryState, Order, SortMetric},
     },
 };
+
+#[derive(Clone)]
+pub enum AppMsg {
+    Orchestra(OrchestraMsg),
+    Landing(LandingMsg),
+    Library(LibraryMsg),
+    AlbumPage(AlbumMsg),
+    Player(PlayerMsg),
+}
+
+impl From<OrchestraMsg> for AppMsg {
+    fn from(msg: OrchestraMsg) -> Self {
+        AppMsg::Orchestra(msg)
+    }
+}
+
+impl From<PlayerMsg> for AppMsg {
+    fn from(msg: PlayerMsg) -> Self {
+        AppMsg::Player(msg)
+    }
+}
 
 #[derive(PartialEq, Clone, Copy)]
 enum Page {
@@ -49,20 +68,18 @@ pub struct Supervisor {
     pub library: LibraryState,
     pub album_page: AlbumState,
     pub theme: Theme,
-    pub orchestra: Option<Arc<ArcSwap<Orchestra>>>,
+    pub orchestra: Option<Arc<Orchestra>>,
 }
 
 fn sort_albums(state: &mut Supervisor) {
     let Some(orch) = state.orchestra.as_ref() else {
         return;
     };
+    let filter = state.library.active_filter;
 
-    let guard = orch.load();
-
-    let mut albums: Vec<Album> = guard.collection.albums.values().cloned().collect();
-
+    let mut albums: Vec<&Album> = orch.collection.albums.values().collect();
     albums.sort_by(|a, b| {
-        let ordering = match state.library.active_filter.metric {
+        let ordering = match filter.metric {
             SortMetric::ByDate => a.date.cmp(&b.date),
             SortMetric::ByTitle => a
                 .name
@@ -71,26 +88,24 @@ fn sort_albums(state: &mut Supervisor) {
                 .cmp(b.name.chars().map(|c| c.to_ascii_lowercase())),
         };
 
-        match state.library.active_filter.order {
+        match filter.order {
             Order::Asc => ordering,
             Order::Desc => ordering.reverse(),
         }
     });
 
-    state.library.sorted_albums = Arc::new(albums);
+    state.library.sorted_albums = Arc::new(albums.iter().map(|a| a.id).collect::<Vec<Id>>());
 }
 
 fn sort_songs(state: &mut Supervisor) {
     let Some(orch) = state.orchestra.as_ref() else {
         return;
     };
+    let filter = state.library.active_filter;
 
-    let guard = orch.load();
-
-    let mut songs: Vec<Song> = guard.collection.songs.values().cloned().collect();
-
+    let mut songs: Vec<&Song> = orch.collection.songs.values().collect();
     songs.sort_by(|a, b| {
-        let ordering = match state.library.active_filter.metric {
+        let ordering = match filter.metric {
             SortMetric::ByDate => a
                 .created_at
                 .cmp(&b.created_at)
@@ -102,13 +117,13 @@ fn sort_songs(state: &mut Supervisor) {
                 .cmp(b.title.chars().map(|c| c.to_ascii_lowercase())),
         };
 
-        match state.library.active_filter.order {
+        match filter.order {
             Order::Asc => ordering,
             Order::Desc => ordering.reverse(),
         }
     });
 
-    state.library.sorted_songs = Arc::new(songs);
+    state.library.sorted_songs = Arc::new(songs.iter().map(|s| s.id).collect::<Vec<Id>>());
 }
 
 fn update(state: &mut Supervisor, msg: AppMsg) {
@@ -127,15 +142,20 @@ fn update(state: &mut Supervisor, msg: AppMsg) {
                 // `Ready` also arrives when the library changes under a
                 // running UI (startup rescan): drop ids that no longer exist
                 // and only leave the current page if it has to.
-                let guard = orch.load();
                 let library = &mut state.library;
-                if library.hovered_song.is_some_and(|id| guard.get_song(&id).is_none()) {
+                if library
+                    .hovered_song
+                    .is_some_and(|id| orch.get_song(&id).is_none())
+                {
                     library.hovered_song = None;
                 }
-                if library.hovered_album.is_some_and(|id| guard.get_album(&id).is_none()) {
+                if library
+                    .hovered_album
+                    .is_some_and(|id| orch.get_album(&id).is_none())
+                {
                     library.hovered_album = None;
                 }
-                let album_gone = guard.get_album(&state.album_page.album_id).is_none();
+                let album_gone = orch.get_album(&state.album_page.album_id).is_none();
                 match state.current_page {
                     Page::Landing => state.current_page = Page::Library,
                     Page::Album if album_gone => state.current_page = Page::Library,
@@ -152,6 +172,12 @@ fn update(state: &mut Supervisor, msg: AppMsg) {
             OrchestraMsg::Indexing(file_path) => {
                 state.landing.log = Some(format!("+ {}", file_path.as_os_str().to_string_lossy()))
             }
+            OrchestraMsg::FolderPicked(folder) => {
+                if !state.landing.music_dirs.contains(&folder) {
+                    state.landing.music_dirs.push(folder);
+                }
+                state.landing.error = None;
+            }
         },
         AppMsg::Landing(lmsg) => match lmsg {
             LandingMsg::StartIndexing => {
@@ -166,12 +192,6 @@ fn update(state: &mut Supervisor, msg: AppMsg) {
                     state.landing.error = None;
                     let _ = state.mu_sx.send(MuCommand::SetMusicDirs(dirs.clone()));
                 }
-            }
-            LandingMsg::FolderPicked(folder) => {
-                if !state.landing.music_dirs.contains(&folder) {
-                    state.landing.music_dirs.push(folder);
-                }
-                state.landing.error = None;
             }
             LandingMsg::RemoveFolder(index) => {
                 if index < state.landing.music_dirs.len() {
@@ -192,9 +212,7 @@ fn update(state: &mut Supervisor, msg: AppMsg) {
                 }
             }
             LandingMsg::PickFolder => {
-                let _ = state.mu_sx.send(MuCommand::PickFolder(|path| {
-                    AppMsg::Landing(LandingMsg::FolderPicked(path))
-                }));
+                let _ = state.mu_sx.send(MuCommand::PickFolder);
             }
         },
         AppMsg::Library(msg) => match msg {
@@ -230,10 +248,9 @@ fn update(state: &mut Supervisor, msg: AppMsg) {
                 }
             }
             LibraryMsg::ClickArtist(artist_id, _) => {
-                let orch = state.orchestra.as_ref().unwrap();
-                let guard = orch.load();
-                let artist = guard.get_artist(&artist_id);
-                println!("{artist:?}");
+                if let Some(orch) = &state.orchestra {
+                    println!("{:?}", orch.get_artist(&artist_id));
+                }
             }
             LibraryMsg::ClickAlbum(album_id) => {
                 state.album_page = AlbumState {
@@ -257,10 +274,9 @@ fn update(state: &mut Supervisor, msg: AppMsg) {
                 state.current_page = Page::Library;
             }
             AlbumMsg::ClickArtist(artist_id, _) => {
-                let orch = state.orchestra.as_ref().unwrap();
-                let guard = orch.load();
-                let artist = guard.get_artist(&artist_id);
-                println!("{artist:?}");
+                if let Some(orch) = &state.orchestra {
+                    println!("{:?}", orch.get_artist(&artist_id));
+                }
             }
             AlbumMsg::HoverSong(id) => {
                 state.album_page.hovered_song_id = Some(id);
@@ -293,16 +309,17 @@ fn app(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> {
 }
 
 fn render_page(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> {
+    // Library and album pages need a library; without one, show the landing.
     switch! {
-        match state.current_page {
-            Page::Landing => pages::landing::render(&state.landing, state.theme)
-                .adapt(Supervisor::landing, AppMsg::Landing),
-
-            Page::Library => pages::library::render(&state.library, state.orchestra.clone(), state.theme)
+        match (state.current_page, state.orchestra.as_ref()) {
+            (Page::Library, Some(orch)) => pages::library::render(&state.library, orch, state.theme)
                 .adapt(Supervisor::library, AppMsg::Library),
 
-            Page::Album => pages::album::render(&state.album_page, state.orchestra.clone(), state.theme)
+            (Page::Album, Some(orch)) => pages::album::render(&state.album_page, orch, state.theme)
                 .adapt(Supervisor::album_page, AppMsg::AlbumPage),
+
+            _ => pages::landing::render(&state.landing, state.theme)
+                .adapt(Supervisor::landing, AppMsg::Landing),
         }
     }
 }
@@ -325,7 +342,7 @@ fn main() {
         landing: LandingState::default(),
         library: LibraryState::default(),
         album_page: AlbumState::default(),
-        theme: Theme::Light,
+        theme: Theme::Dark,
         orchestra: None,
     };
 

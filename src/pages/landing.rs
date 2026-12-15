@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use mtk::{
-    AlignItems, Color, AlignSelf, Edges, JustifyContent, Lens, ObjectFit, PositionStrategy, Size, Style,
-    SvgData, TextStyle,
+    AlignItems, AlignSelf, Color, Edges, JustifyContent, Lens, ObjectFit, PositionStrategy, Size,
+    Style, SvgData, TextStyle,
     animation::Curve,
     clr, switch,
     text_property::{Alignment, FontWeight},
@@ -59,17 +59,24 @@ impl Default for LandingState {
 pub enum LandingMsg {
     StartIndexing,
     PickFolder,
-    FolderPicked(PathBuf),
     RemoveFolder(usize),
     HoverFolder(usize),
     /// The mouse left this row.
     HoverFolderQuit(usize),
 }
 
-fn icon(data: &str, color: Color, size: u32) -> impl View<LandingState, Message = LandingMsg> + use<> {
+fn icon(
+    data: &str,
+    color: Color,
+    size: u32,
+) -> impl View<LandingState, Message = LandingMsg> + use<> {
     svg(SvgData::from_str_with_color(data, color).unwrap())
         .fit(ObjectFit::Contain)
-        .style(Style::new().width(Size::Fixed(size)).height(Size::Fixed(size)))
+        .style(
+            Style::new()
+                .width(Size::Fixed(size))
+                .height(Size::Fixed(size)),
+        )
 }
 
 /// One configured folder, laid out like a library song row: number, folder
@@ -91,16 +98,14 @@ fn folder_row(
 
     row((
         text(&format!("{}", index + 1)).style(
-            Style::new()
-                .width(Size::Fixed(28))
-                .set_text_style(
-                    TextStyle::new()
-                        .font_size(14.)
-                        .color(theme.fg().with_alpha(180))
-                        .font_weight(FontWeight::BOLD)
-                        .alignment(Alignment::Center)
-                        .font_family(Iosevka.name()),
-                ),
+            Style::new().width(Size::Fixed(28)).set_text_style(
+                TextStyle::new()
+                    .font_size(14.)
+                    .color(theme.fg().with_alpha(180))
+                    .font_weight(FontWeight::BOLD)
+                    .alignment(Alignment::Center)
+                    .font_family(Iosevka.name()),
+            ),
         ),
         text(&name).style(
             Style::new().set_text_style(
@@ -142,8 +147,12 @@ fn folder_row(
                 .justify_content(JustifyContent::Center),
         ),
     ))
-    .on_event(EventKind::HoverIn, move |_| Some(LandingMsg::HoverFolder(index)))
-    .on_event(EventKind::HoverOut, move |_| Some(LandingMsg::HoverFolderQuit(index)))
+    .on_event(EventKind::HoverIn, move |_| {
+        Some(LandingMsg::HoverFolder(index))
+    })
+    .on_event(EventKind::HoverOut, move |_| {
+        Some(LandingMsg::HoverFolderQuit(index))
+    })
     .style(
         Style::new()
             .border(1.0, theme.teal_gray())
@@ -242,7 +251,13 @@ pub fn music_dirs_component(
         column(rows).style(Style::new().width(Size::Fill).gap(6.0)),
         row((
             pill(FOLDER, "Add folder", false, theme, LandingMsg::PickFolder),
-            pill(CHECK, "Index library", true, theme, LandingMsg::StartIndexing),
+            pill(
+                CHECK,
+                "Index library",
+                true,
+                theme,
+                LandingMsg::StartIndexing,
+            ),
         ))
         .style(
             Style::new()
@@ -275,7 +290,11 @@ pub fn render(
                     .height(Size::Fixed(120))
                     .align_self(AlignSelf::Center),
             ),
-        (!state.is_indexing).then_some(music_dirs_component(&state.music_dirs, state.hovered_folder, theme)),
+        (!state.is_indexing).then_some(music_dirs_component(
+            &state.music_dirs,
+            state.hovered_folder,
+            theme,
+        )),
         state.is_indexing.then_some(
             column((progress_bar(0.0)
                 .indeterminate(true)

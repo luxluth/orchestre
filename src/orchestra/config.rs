@@ -113,6 +113,9 @@ mod tests {
     #[test]
     fn parse_skips_comments_and_junk() {
         let config = Config::parse("# hi\n\nmusic_dir = /x\nnonsense\ncolor = red\nmusic_dir=/y\n");
-        assert_eq!(config.music_dirs, [PathBuf::from("/x"), PathBuf::from("/y")]);
+        assert_eq!(
+            config.music_dirs,
+            [PathBuf::from("/x"), PathBuf::from("/y")]
+        );
     }
 }

@@ -3098,7 +3098,6 @@ name = "orchestre"
 version = "0.1.0"
 dependencies = [
  "alrc",
- "arc-swap",
  "bincode",
  "dirs",
  "env_logger",

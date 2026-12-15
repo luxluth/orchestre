@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use arc_swap::ArcSwap;
 use mtk::{
     AlignItems, Edges, FlexDirection, JustifyContent, Lens, Motion, ObjectFit, Overflow,
     ScrollOffset, ScrollbarStyle, Size, Style, SvgData, TextSpan, TextStyle, TransitionProperty,
@@ -39,8 +38,10 @@ pub struct LibraryState {
     pub hovered_album: Option<Id>,
     pub active_filter: Filter,
     pub list_run_offset: f32,
-    pub sorted_songs: Arc<Vec<Song>>,
-    pub sorted_albums: Arc<Vec<Album>>,
+    /// Song ids in display order, from the same library the page renders.
+    pub sorted_songs: Arc<Vec<Id>>,
+    /// Album ids in display order, from the same library the page renders.
+    pub sorted_albums: Arc<Vec<Id>>,
 }
 
 #[derive(Clone, Debug)]
@@ -59,7 +60,7 @@ pub enum LibraryMsg {
 pub fn song_pill(
     song: &Song,
     hsid: Option<Id>,
-    orchestra: &Option<Arc<ArcSwap<Orchestra>>>,
+    orchestra: &Arc<Orchestra>,
     theme: Theme,
     index: usize,
 ) -> impl View<LibraryState, Message = LibraryMsg> + use<> {
@@ -241,16 +242,13 @@ impl FilterTag {
 
 fn get_artist_links(
     song: &Song,
-    orchestra: &Option<Arc<ArcSwap<Orchestra>>>,
+    orchestra: &Arc<Orchestra>,
     theme: Theme,
 ) -> (String, Vec<TextSpan<ArtistLink>>) {
-    let orch = orchestra.as_ref().unwrap();
-    let guard = orch.load();
-
     let artists: Vec<_> = song
         .artists
         .iter()
-        .filter_map(|sid| guard.get_artist(&sid))
+        .filter_map(|sid| orchestra.get_artist(&sid))
         .collect();
 
     let mut artist_names = String::new();
@@ -388,7 +386,7 @@ pub fn page_filter(
 
 fn hovered_album_card(
     state: &LibraryState,
-    orchestra: &Option<Arc<ArcSwap<Orchestra>>>,
+    orchestra: &Arc<Orchestra>,
     theme: Theme,
 ) -> impl View<LibraryState, Message = LibraryMsg> + use<> {
     container((text("iuezduiezhdeziu"),)).style(
@@ -404,19 +402,16 @@ fn hovered_album_card(
 
 fn hovered_song_card(
     state: &LibraryState,
-    orchestra: &Option<Arc<ArcSwap<Orchestra>>>,
+    orchestra: &Arc<Orchestra>,
     theme: Theme,
 ) -> impl View<LibraryState, Message = LibraryMsg> + use<> {
-    let orch = orchestra.as_ref().unwrap();
-    let guard = orch.load();
-
     column((
         state.hovered_song.as_ref().and_then(|id| {
-            let song = guard.get_song(id)?;
+            let song = orchestra.get_song(id)?;
             let album_id = song.album?;
-            let album = guard.get_album(&album_id)?;
+            let album = orchestra.get_album(&album_id)?;
             let cover_id = album.cover.as_ref()?;
-            let cover = guard.get_cover(cover_id)?;
+            let cover = orchestra.get_cover(cover_id)?;
 
             let main_color = cover
                 .swatches
@@ -457,9 +452,9 @@ fn hovered_song_card(
             ),
         ),
         state.hovered_song.as_ref().and_then(|id| {
-            let song = guard.get_song(id)?;
+            let song = orchestra.get_song(id)?;
             let album_id = song.album?;
-            let album = guard.get_album(&album_id)?;
+            let album = orchestra.get_album(&album_id)?;
 
             let (artist_names, artistlinks_spans) = get_artist_links(song, orchestra, theme);
 
@@ -536,8 +531,8 @@ fn hovered_song_card(
 
 pub fn albums_list(
     state: &LibraryState,
-    orchestra: &Option<Arc<ArcSwap<Orchestra>>>,
-    albums: Arc<Vec<Album>>,
+    orchestra: &Arc<Orchestra>,
+    albums: Arc<Vec<Id>>,
     theme: Theme,
 ) -> impl View<LibraryState, Message = LibraryMsg> + use<> {
     const ITEM_HEIGHT: f32 = 50.0;
@@ -586,15 +581,16 @@ pub fn albums_list(
 }
 
 pub fn album_pair(
-    albums: &[Album],
+    albums: &[Id],
     haid: Option<Id>,
-    orchestra: &Option<Arc<ArcSwap<Orchestra>>>,
+    orchestra: &Arc<Orchestra>,
     theme: Theme,
 ) -> impl View<LibraryState, Message = LibraryMsg> + use<> {
-    let mut pills = Vec::new();
-    for i in 0..albums.len() {
-        pills.push(album_pill(&albums[i], haid, orchestra, theme));
-    }
+    let pills: Vec<_> = albums
+        .iter()
+        .filter_map(|id| orchestra.get_album(id))
+        .map(|album| album_pill(album, haid, orchestra, theme))
+        .collect();
 
     row(pills).style(
         Style::new()
@@ -607,14 +603,11 @@ pub fn album_pair(
 pub fn album_pill(
     album: &Album,
     haid: Option<Id>,
-    orchestra: &Option<Arc<ArcSwap<Orchestra>>>,
+    orchestra: &Arc<Orchestra>,
     theme: Theme,
 ) -> impl View<LibraryState, Message = LibraryMsg> + use<> {
-    let orch = orchestra.as_ref().unwrap();
-    let guard = orch.load();
-
     let cover_id = album.cover.as_ref().unwrap_or(&Id::Unresolved);
-    let cover = guard.get_cover(cover_id).unwrap();
+    let cover = orchestra.get_cover(cover_id).unwrap();
 
     let main_color = cover
         .swatches
@@ -682,8 +675,8 @@ pub fn album_pill(
 
 pub fn songs_list(
     state: &LibraryState,
-    orchestra: &Option<Arc<ArcSwap<Orchestra>>>,
-    songs: Arc<Vec<Song>>,
+    orchestra: &Arc<Orchestra>,
+    songs: Arc<Vec<Id>>,
     theme: Theme,
 ) -> impl View<LibraryState, Message = LibraryMsg> + use<> {
     const ITEM_HEIGHT: f32 = 45.0;
@@ -698,7 +691,12 @@ pub fn songs_list(
     };
 
     virtual_list_count(state.sorted_songs.len(), ITEM_HEIGHT, move |i| {
-        container((song_pill(&songs[i], hsid, &orch_clone, theme, i),)).style(
+        // `songs` was sorted from this very library (both are replaced
+        // together on `Ready`), so every id resolves.
+        let song = orch_clone
+            .get_song(&songs[i])
+            .expect("sorted song ids come from the rendered library");
+        container((song_pill(song, hsid, &orch_clone, theme, i),)).style(
             Style::new()
                 .width(Size::Percent(1.0))
                 .height(Size::Fixed(ITEM_HEIGHT as u32))
@@ -722,13 +720,10 @@ pub fn songs_list(
 
 pub fn render(
     state: &LibraryState,
-    orchestra: Option<Arc<ArcSwap<Orchestra>>>,
+    orchestra: &Arc<Orchestra>,
     theme: Theme,
 ) -> impl View<LibraryState, Message = LibraryMsg> + use<> {
-    let orch = orchestra.as_ref().unwrap();
-    let guard = orch.load();
-
-    let song_count = guard.collection.songs.len();
+    let song_count = orchestra.collection.songs.len();
     let songs = state.sorted_songs.clone();
     let albums = state.sorted_albums.clone();
 
@@ -747,8 +742,8 @@ pub fn render(
                 page_filter(state, theme),
                 switch! {
                     match state.active_filter.tag {
-                        FilterTag::Songs => songs_list(state, &orchestra, songs, theme),
-                        FilterTag::Albums => albums_list(state, &orchestra, albums, theme),
+                        FilterTag::Songs => songs_list(state, orchestra, songs, theme),
+                        FilterTag::Albums => albums_list(state, orchestra, albums, theme),
                         _ => text("")
                     }
 
@@ -763,11 +758,11 @@ pub fn render(
             ),
             presence(
                 state.active_filter.tag == FilterTag::Songs,
-                hovered_song_card(state, &orchestra, theme),
+                hovered_song_card(state, orchestra, theme),
             ),
             presence(
                 state.active_filter.tag == FilterTag::Albums,
-                hovered_album_card(state, &orchestra, theme),
+                hovered_album_card(state, orchestra, theme),
             ),
         ))
         .style(

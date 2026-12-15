@@ -3,13 +3,11 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 use std::{collections::HashMap, sync::mpsc};
 
-use arc_swap::ArcSwap;
 use mtk::windowing::WindowHandle;
 use rand::seq::SliceRandom;
 use uuid::Uuid;
 
 use crate::orchestra::Orchestra;
-use crate::orchestra::mu_thread::AppMsg;
 use crate::orchestra::track::{Id, MusicCollection};
 
 use super::source::AudioSource;
@@ -49,7 +47,7 @@ pub struct MusicPlayer {
     pub is_shuffled: bool,
 
     rx: mpsc::Receiver<GlobalPlayerCmd>,
-    orchestra: Option<Arc<ArcSwap<Orchestra>>>,
+    orchestra: Option<Arc<Orchestra>>,
     progress_ref: Option<Arc<AtomicU64>>,
 }
 
@@ -76,7 +74,7 @@ enum ClusterKey {
 
 #[derive(Clone)]
 pub enum GlobalPlayerCmd {
-    SetOrchestra(Arc<ArcSwap<Orchestra>>),
+    SetOrchestra(Arc<Orchestra>),
     Enqueue(Id),
     EnqueueMany(Vec<Id>),
     ClearQueue,
@@ -113,11 +111,7 @@ impl MusicPlayer {
         )
     }
 
-    fn handle_cmd(
-        &mut self,
-        cmd: GlobalPlayerCmd,
-        _handle: &WindowHandle<super::mu_thread::AppMsg>,
-    ) {
+    fn handle_cmd(&mut self, cmd: GlobalPlayerCmd) {
         match cmd {
             GlobalPlayerCmd::SetOrchestra(orch) => self.orchestra = Some(orch),
             GlobalPlayerCmd::Enqueue(song_id) => {
@@ -129,8 +123,7 @@ impl MusicPlayer {
                 }
             }
             GlobalPlayerCmd::Play => {
-                if let Some(orch) = self.orchestra.as_ref() {
-                    let guard = orch.load();
+                if let Some(orch) = self.orchestra.clone() {
                     if let Some(ps) = self.playing_song.as_ref() {
                         if ps.source.is_paused() {
                             ps.source.play();
@@ -141,14 +134,13 @@ impl MusicPlayer {
                     if self.cursor < self.order.len() {
                         let actual_idx = self.order[self.cursor];
                         let item = self.playback_queue[actual_idx];
-                        self.load_and_play(item, QueueKind::Normal, &guard.collection);
+                        self.load_and_play(item, QueueKind::Normal, &orch.collection);
                     }
                 }
             }
             GlobalPlayerCmd::Next => {
-                if let Some(orch) = self.orchestra.as_ref() {
-                    let guard = orch.load();
-                    self.next(&guard.collection);
+                if let Some(orch) = self.orchestra.clone() {
+                    self.next(&orch.collection);
                 } else {
                     // TODO: should be unreachable!()
                 }
@@ -159,11 +151,11 @@ impl MusicPlayer {
         }
     }
 
-    pub fn spawn(
-        mut self,
-        handle: WindowHandle<super::mu_thread::AppMsg>,
-        progress_ref: Arc<AtomicU64>,
-    ) {
+    /// Runs the player thread. Its events reach the app as `M`.
+    pub fn spawn<M>(mut self, handle: WindowHandle<M>, progress_ref: Arc<AtomicU64>)
+    where
+        M: From<PlayerMsg> + Send + 'static,
+    {
         self.progress_ref = Some(progress_ref);
         std::thread::Builder::new()
             .name("musicplayer".to_string())
@@ -184,19 +176,18 @@ impl MusicPlayer {
 
                     match cmd_res {
                         Ok(cmd) => {
-                            self.handle_cmd(cmd, &handle);
+                            self.handle_cmd(cmd);
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
                             // Heartbeat tick:
                             if let Some(ps) = self.playing_song.as_ref() {
                                 let elapsed = ps.source.elapsed();
-                                let _ = handle.send(AppMsg::Player(PlayerMsg::Tick(elapsed)));
+                                let _ = handle.send(M::from(PlayerMsg::Tick(elapsed)));
                             }
 
                             // Auto-advance if track finished
-                            if let Some(orch) = self.orchestra.as_ref() {
-                                let guard = orch.load();
-                                self.update(&guard.collection);
+                            if let Some(orch) = self.orchestra.clone() {
+                                self.update(&orch.collection);
                             }
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,

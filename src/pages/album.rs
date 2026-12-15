@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use arc_swap::ArcSwap;
 use mtk::{
     AlignItems, BoxShadow, Color, Edges, JustifyContent, Lens, ObjectFit, Overflow, ScrollAxis,
     ScrollbarStyle, Size, Style, SvgData, TextSpan, TextStyle, TransitionProperty, ViewStyleExt,
@@ -45,16 +44,13 @@ pub struct AlbumState {
 
 fn get_artist_links(
     song: &Song,
-    orchestra: &Option<Arc<ArcSwap<Orchestra>>>,
+    orchestra: &Arc<Orchestra>,
     fg: Color,
 ) -> (String, Vec<TextSpan<ArtistLink>>) {
-    let orch = orchestra.as_ref().unwrap();
-    let guard = orch.load();
-
     let artists: Vec<_> = song
         .artists
         .iter()
-        .filter_map(|sid| guard.get_artist(&sid))
+        .filter_map(|sid| orchestra.get_artist(&sid))
         .collect();
 
     let mut artist_names = String::new();
@@ -83,7 +79,7 @@ fn get_artist_links(
 pub fn song_pill(
     song: &Song,
     hsid: Option<Id>,
-    orchestra: &Option<Arc<ArcSwap<Orchestra>>>,
+    orchestra: &Arc<Orchestra>,
     (main_fg, main_bg): (Color, Color),
     index: usize,
 ) -> impl View<AlbumState, Message = AlbumMsg> + use<> {
@@ -199,18 +195,15 @@ pub fn song_pill(
 
 fn songs_section(
     state: &AlbumState,
-    orchestra: Option<Arc<ArcSwap<Orchestra>>>,
+    orchestra: &Arc<Orchestra>,
     album: &Album,
     theme: Theme,
     (main_fg, main_bg): (Color, Color),
 ) -> impl View<AlbumState, Message = AlbumMsg> + use<> {
-    let orch = orchestra.as_ref().unwrap();
-    let guard = orch.load();
-
     let mut songs: Vec<_> = album
         .songs
         .iter()
-        .filter_map(|sid| guard.get_song(sid))
+        .filter_map(|sid| orchestra.get_song(sid))
         .collect();
 
     songs.sort_by_key(|s| (s.disc, s.track));
@@ -222,7 +215,7 @@ fn songs_section(
             Some(song_pill(
                 song,
                 state.hovered_song_id,
-                &orchestra,
+                orchestra,
                 (main_fg, main_bg),
                 index,
             ))
@@ -250,14 +243,13 @@ fn songs_section(
 
 pub fn render(
     state: &AlbumState,
-    orchestra: Option<Arc<ArcSwap<Orchestra>>>,
+    orchestra: &Arc<Orchestra>,
     theme: Theme,
 ) -> impl View<AlbumState, Message = AlbumMsg> + use<> {
-    let orch = orchestra.as_ref().unwrap();
-    let guard = orch.load();
-
-    let album = guard.get_album(&state.album_id).unwrap();
-    let cover = guard.get_cover(&album.cover.unwrap_or_default()).unwrap();
+    let album = orchestra.get_album(&state.album_id).unwrap();
+    let cover = orchestra
+        .get_cover(&album.cover.unwrap_or_default())
+        .unwrap();
     let (main_bg, main_fg) = cover
         .swatches
         .first()
@@ -270,7 +262,7 @@ pub fn render(
         .unwrap_or((theme.bg(), theme.fg()));
 
     let artist_id = album.artist.unwrap();
-    let artist = guard.get_artist(&artist_id).unwrap();
+    let artist = orchestra.get_artist(&artist_id).unwrap();
 
     let release_date = album
         .date

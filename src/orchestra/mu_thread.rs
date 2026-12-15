@@ -1,19 +1,15 @@
 use std::{
     path::{Path, PathBuf},
-    time::Instant,
     sync::{
         Arc,
         mpsc::{self, Sender},
     },
+    time::Instant,
 };
 
-use arc_swap::ArcSwap;
 use mtk::windowing::WindowHandle;
 
-use crate::{
-    orchestra::{Orchestra, audio::PlayerMsg, config::Config},
-    pages::{album::AlbumMsg, landing::LandingMsg, library::LibraryMsg},
-};
+use crate::orchestra::{Orchestra, config::Config};
 
 pub enum MuCommand {
     /// Replaces the configured music folders, saves them, then re-indexes.
@@ -21,25 +17,21 @@ pub enum MuCommand {
     /// Re-indexes every configured music folder.
     #[allow(dead_code)] // no UI for it yet
     Reindex,
-    PickFolder(fn(PathBuf) -> AppMsg),
+    /// Opens the system folder picker; answers with
+    /// [`OrchestraMsg::FolderPicked`] unless cancelled.
+    PickFolder,
 }
 
+/// Events the library thread sends to the app.
 #[derive(Clone)]
 pub enum OrchestraMsg {
-    Ready(Arc<ArcSwap<Orchestra>>),
+    /// A (new) library is available. Sent at startup and after every change.
+    Ready(Arc<Orchestra>),
     NeedIndexing,
     /// An index run started without the user asking (e.g. at startup).
     IndexingStarted,
     Indexing(PathBuf),
-}
-
-#[derive(Clone)]
-pub enum AppMsg {
-    Orchestra(OrchestraMsg),
-    Landing(LandingMsg),
-    Library(LibraryMsg),
-    AlbumPage(AlbumMsg),
-    Player(PlayerMsg),
+    FolderPicked(PathBuf),
 }
 
 pub struct Mu {
@@ -57,62 +49,66 @@ impl Mu {
         self.sx.clone()
     }
 
-    pub fn spawn(self, handle: WindowHandle<AppMsg>) {
+    /// Runs the library thread. Its events reach the app as `M`.
+    pub fn spawn<M>(self, handle: WindowHandle<M>)
+    where
+        M: From<OrchestraMsg> + Send + 'static,
+    {
         std::thread::Builder::new()
             .name("mumanager".to_string())
             .spawn(move || {
-                let orchestra = Arc::new(ArcSwap::from_pointee(Orchestra::new()));
-                let mut config = Config::load();
-
-                let report_progress = |path: &Path| {
-                    let _ = handle.send(AppMsg::Orchestra(OrchestraMsg::Indexing(path.to_path_buf())));
+                let send = |msg: OrchestraMsg| {
+                    let _ = handle.send(M::from(msg));
                 };
 
-                let reindex = |config: &Config| {
-                    let new_orch = orchestra.load().reindex(&config.music_dirs, report_progress);
+                let mut config = Config::load();
+                let mut orchestra = Arc::new(Orchestra::new());
+
+                let reindex = |orchestra: &mut Arc<Orchestra>, config: &Config| {
+                    let new_orch = orchestra.reindex(&config.music_dirs, |path: &Path| {
+                        send(OrchestraMsg::Indexing(path.to_path_buf()))
+                    });
                     if let Err(e) = new_orch.save() {
                         log::error!("failed to save the library cache: {e}");
                     }
-                    orchestra.store(Arc::new(new_orch));
-                    let _ = handle.send(AppMsg::Orchestra(OrchestraMsg::Ready(orchestra.clone())));
+                    *orchestra = Arc::new(new_orch);
+                    send(OrchestraMsg::Ready(orchestra.clone()));
                 };
 
                 let mut init_orch = Orchestra::new();
                 if init_orch.load_from_cache() {
-                    orchestra.store(Arc::new(init_orch));
-                    let _ = handle.send(AppMsg::Orchestra(OrchestraMsg::Ready(orchestra.clone())));
+                    orchestra = Arc::new(init_orch);
+                    send(OrchestraMsg::Ready(orchestra.clone()));
 
                     if !config.music_dirs.is_empty() {
                         // Pick up files added, changed or deleted since the
                         // last run. The cached library is already on screen;
                         // it is only replaced if something actually changed.
                         let started = Instant::now();
-                        let current = orchestra.load_full();
-                        let rescanned = current.reindex(&config.music_dirs, |_| {});
-                        if rescanned.collection.same_library(&current.collection) {
+                        let rescanned = orchestra.reindex(&config.music_dirs, |_| {});
+                        if rescanned.collection.same_library(&orchestra.collection) {
                             log::info!("startup rescan: no changes ({:?})", started.elapsed());
                         } else {
                             log::info!(
                                 "startup rescan: library changed, {} -> {} songs ({:?})",
-                                current.collection.songs.len(),
+                                orchestra.collection.songs.len(),
                                 rescanned.collection.songs.len(),
                                 started.elapsed()
                             );
                             if let Err(e) = rescanned.save() {
                                 log::error!("failed to save the library cache: {e}");
                             }
-                            orchestra.store(Arc::new(rescanned));
-                            let _ = handle
-                                .send(AppMsg::Orchestra(OrchestraMsg::Ready(orchestra.clone())));
+                            orchestra = Arc::new(rescanned);
+                            send(OrchestraMsg::Ready(orchestra.clone()));
                         }
                     }
                 } else if !config.music_dirs.is_empty() {
                     // No usable cache, but we know what to index.
-                    orchestra.store(Arc::new(init_orch));
-                    let _ = handle.send(AppMsg::Orchestra(OrchestraMsg::IndexingStarted));
-                    reindex(&config);
+                    orchestra = Arc::new(init_orch);
+                    send(OrchestraMsg::IndexingStarted);
+                    reindex(&mut orchestra, &config);
                 } else {
-                    let _ = handle.send(AppMsg::Orchestra(OrchestraMsg::NeedIndexing));
+                    send(OrchestraMsg::NeedIndexing);
                 }
 
                 let save_config = |config: &Config| {
@@ -133,14 +129,14 @@ impl Mu {
                                 config = new_config;
                                 save_config(&config);
                             }
-                            reindex(&config);
+                            reindex(&mut orchestra, &config);
                         }
-                        MuCommand::Reindex => reindex(&config),
-                        MuCommand::PickFolder(to_msg) => {
+                        MuCommand::Reindex => reindex(&mut orchestra, &config),
+                        MuCommand::PickFolder => {
                             let h = handle.clone();
                             std::thread::spawn(move || {
                                 if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                                    let _ = h.send(to_msg(folder));
+                                    let _ = h.send(M::from(OrchestraMsg::FolderPicked(folder)));
                                 }
                             });
                         }

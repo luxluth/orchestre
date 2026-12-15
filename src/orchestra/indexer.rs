@@ -21,17 +21,18 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use super::{
+    Utils,
+    di::Di,
+    kmeans,
+    track::{Album, Artist, Cover, Id, IdKey, MusicCollection, Song, Timestamp},
+};
 use lofty::{
     config::{ParseOptions, ParsingMode},
     file::{AudioFile, TaggedFileExt},
     picture::{MimeType, Picture, PictureType},
     probe::Probe,
     tag::{Accessor, ItemKey, Tag},
-};
-use super::{
-    Utils, kmeans,
-    di::Di,
-    track::{Album, Artist, Cover, Id, IdKey, MusicCollection, Song, Timestamp},
 };
 
 pub const UNKNOWN_ARTIST: &str = "@UNKOWN@";
@@ -71,7 +72,11 @@ pub fn build_collection(
     on_progress: impl Fn(&Path) + Sync,
 ) -> MusicCollection {
     let files = scan_audio_files(roots);
-    log::info!("indexing {} audio files from {} folder(s)", files.len(), roots.len());
+    log::info!(
+        "indexing {} audio files from {} folder(s)",
+        files.len(),
+        roots.len()
+    );
 
     let done = AtomicUsize::new(0);
     let metas = par_map(&files, |path| {
@@ -242,9 +247,7 @@ fn read_track_meta_inner(path: &Path) -> Result<TrackMeta, lofty::error::FilePar
         disc: tag.disk(),
         disc_total: tag.disk_total(),
         lyrics: tag.get_string(ItemKey::Lyrics).map(str::to_string),
-        encoder: tag
-            .get_string(ItemKey::EncoderSettings)
-            .map(str::to_string),
+        encoder: tag.get_string(ItemKey::EncoderSettings).map(str::to_string),
 
         duration: properties.duration(),
         bitrate: properties.audio_bitrate().unwrap_or(0),
@@ -617,7 +620,11 @@ mod tests {
             second.covers.len()
         );
 
-        assert!(!first.songs.is_empty(), "no audio found under {}", root.display());
+        assert!(
+            !first.songs.is_empty(),
+            "no audio found under {}",
+            root.display()
+        );
         assert_eq!(first.songs.len(), second.songs.len());
         assert_eq!(first.artists.len(), second.artists.len());
         assert_eq!(first.albums.len(), second.albums.len());
@@ -625,7 +632,12 @@ mod tests {
         let mut filed = 0;
         for (id, album) in &second.albums {
             let unique: HashSet<_> = album.songs.iter().collect();
-            assert_eq!(unique.len(), album.songs.len(), "duplicate song in {}", album.name);
+            assert_eq!(
+                unique.len(),
+                album.songs.len(),
+                "duplicate song in {}",
+                album.name
+            );
             assert_eq!(album.songs, first.albums[id].songs);
             assert!(second.artists.contains_key(&album.artist.unwrap()));
             filed += album.songs.len();
@@ -636,7 +648,10 @@ mod tests {
             assert!(song.artists.iter().all(|a| second.artists.contains_key(a)));
         }
 
-        assert!(second.same_library(&first), "an unchanged rescan must be a no-op");
+        assert!(
+            second.same_library(&first),
+            "an unchanged rescan must be a no-op"
+        );
 
         let encoded = bincode::encode_to_vec(&second, bincode::config::standard()).unwrap();
         eprintln!("encoded cache: {} KiB", encoded.len() / 1024);
@@ -645,9 +660,9 @@ mod tests {
         let some_title = &second.songs.values().next().unwrap().title;
         let hits = index.search(some_title, 5);
         assert!(
-            hits.iter().any(|(keys, _)| keys
-                .iter()
-                .any(|k| matches!(k, IdKey::SongTitle(id) if &second.songs[id].title == some_title))),
+            hits.iter().any(|(keys, _)| keys.iter().any(
+                |k| matches!(k, IdKey::SongTitle(id) if &second.songs[id].title == some_title)
+            )),
             "searching a title must find that song"
         );
 
@@ -655,10 +670,19 @@ mod tests {
         let copies = cache.join("music");
         fs::create_dir_all(&copies).unwrap();
         for song in first.songs.values().take(3) {
-            fs::copy(&song.file_path, copies.join(song.file_path.file_name().unwrap())).unwrap();
+            fs::copy(
+                &song.file_path,
+                copies.join(song.file_path.file_name().unwrap()),
+            )
+            .unwrap();
         }
         let before = build_collection(&[copies.clone()], &MusicCollection::new(), |_| {});
-        let victim = fs::read_dir(&copies).unwrap().next().unwrap().unwrap().path();
+        let victim = fs::read_dir(&copies)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
         fs::remove_file(&victim).unwrap();
         let after = build_collection(&[copies.clone()], &before, |_| {});
         assert_eq!(before.songs.len(), 3);
@@ -675,5 +699,3 @@ mod tests {
         assert_eq!(out, input.iter().map(|x| x * 2).collect::<Vec<_>>());
     }
 }
-
-
