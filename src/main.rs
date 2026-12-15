@@ -9,7 +9,7 @@ mod orchestra;
 mod pages;
 
 use mtk::{
-    Lens, Motion, PageTransition, switch,
+    Lens, Motion, PageTransition, command::Command, switch,
     ui::{View, ViewAdaptExt, router},
     windowing::{Window, WindowAttributes},
 };
@@ -127,7 +127,27 @@ fn sort_songs(state: &mut Supervisor) {
     state.library.sorted_songs = Arc::new(songs.iter().map(|s| s.id).collect::<Vec<Id>>());
 }
 
-fn update(state: &mut Supervisor, msg: AppMsg) {
+/// How long the cursor must rest on an album before the side panel shows
+/// it. Rows crossed on the way to the panel never get there.
+const HOVER_DELAY: Duration = Duration::from_millis(120);
+
+fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
+    if let AppMsg::Library(LibraryMsg::HoverAlbum(id)) = msg {
+        if state.library.hovered_album == Some(id) {
+            state.library.pending_album = None;
+            return None;
+        }
+        state.library.pending_album = Some(id);
+        return Some(Command::perform_async(
+            async { std::thread::sleep(HOVER_DELAY) },
+            move |()| AppMsg::Library(LibraryMsg::SettleAlbumHover(id)),
+        ));
+    }
+    apply(state, msg);
+    None
+}
+
+fn apply(state: &mut Supervisor, msg: AppMsg) {
     match msg {
         AppMsg::Orchestra(omsg) => match omsg {
             OrchestraMsg::Ready(orch) => {
@@ -220,8 +240,20 @@ fn update(state: &mut Supervisor, msg: AppMsg) {
             LibraryMsg::HoverSong(id) => {
                 state.library.hovered_song = Some(id);
             }
-            LibraryMsg::HoverAlbum(id) => {
-                state.library.hovered_album = Some(id);
+            // Goes through `update()` for the hover delay.
+            LibraryMsg::HoverAlbum(_) => {}
+            LibraryMsg::HoverAlbumQuit(id) => {
+                // Left before the delay ran out: never show it. A row entered
+                // meanwhile has already replaced `pending_album`.
+                if state.library.pending_album == Some(id) {
+                    state.library.pending_album = None;
+                }
+            }
+            LibraryMsg::SettleAlbumHover(id) => {
+                if state.library.pending_album == Some(id) {
+                    state.library.pending_album = None;
+                    state.library.hovered_album = Some(id);
+                }
             }
             LibraryMsg::SetFilterTag(filter_tag) => {
                 state.library.active_filter.tag = filter_tag;
@@ -248,7 +280,7 @@ fn update(state: &mut Supervisor, msg: AppMsg) {
                     FilterTag::Artists => {}
                 }
             }
-            LibraryMsg::ClickArtist(artist_id, _) => {
+            LibraryMsg::ClickArtist(artist_id, _) | LibraryMsg::OpenArtist(artist_id) => {
                 if let Some(orch) = &state.orchestra {
                     println!("{:?}", orch.get_artist(&artist_id));
                 }
@@ -343,7 +375,7 @@ fn main() {
         landing: LandingState::default(),
         library: LibraryState::default(),
         album_page: AlbumState::default(),
-        theme: Theme::Dark,
+        theme: Theme::Light,
         orchestra: None,
     };
 

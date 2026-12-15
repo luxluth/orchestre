@@ -1,14 +1,15 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use mtk::{
-    AlignItems, Edges, FlexDirection, JustifyContent, Lens, Motion, ObjectFit, Overflow,
+    AlignItems, Color, Edges, FlexDirection, FlexWrap, JustifyContent, Lens, Motion, ObjectFit, Overflow,
     ScrollOffset, ScrollbarStyle, Size, Style, SvgData, TextSpan, TextStyle, TransitionProperty,
     VerticalAlignment,
-    animation::Curve,
+    animation::{Curve, Keyframes, Repeat},
     clr, presence, switch,
     text_property::{Alignment, FontStyle, FontWeight},
     ui::{
         EventKind, View, ViewEventExt, ViewStyleExt,
+        keyed::{keyed, keyed_sequence},
         widgets::{
             SpanGeometry, async_image, column, container, rich_text, row, svg, text,
             virtual_list_count,
@@ -36,6 +37,9 @@ use crate::{
 pub struct LibraryState {
     pub hovered_song: Option<Id>,
     pub hovered_album: Option<Id>,
+    /// Album under the cursor that has not been there long enough to be
+    /// shown yet (see `HOVER_DELAY` in main.rs).
+    pub pending_album: Option<Id>,
     pub active_filter: Filter,
     pub list_run_offset: f32,
     /// Song ids in display order, from the same library the page renders.
@@ -55,6 +59,11 @@ pub enum LibraryMsg {
     SetListRunOffset(f32),
     Play(Id),
     HoverAlbum(Id),
+    HoverAlbumQuit(Id),
+    /// The hover delay of an album ran out.
+    SettleAlbumHover(Id),
+    /// An artist chip was clicked.
+    OpenArtist(Id),
 }
 
 pub fn song_pill(
@@ -384,19 +393,249 @@ pub fn page_filter(
     )
 }
 
+/// "1 h 12 min", "44 min", "38 s".
+fn album_length(total: Duration) -> String {
+    let secs = total.as_secs();
+    match (secs / 3600, (secs / 60) % 60) {
+        (0, 0) => format!("{secs} s"),
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+/// "2024 · 12 songs · 44 min": year when known, song count, total length.
+fn album_meta_line(album: &Album, orchestra: &Orchestra) -> String {
+    let count = album.songs.len();
+    let total: Duration = album
+        .songs
+        .iter()
+        .filter_map(|id| orchestra.get_song(id))
+        .map(|song| song.duration)
+        .sum();
+
+    let mut parts = Vec::with_capacity(3);
+    if let Some(date) = album.date.filter(|d| d.year > 0) {
+        parts.push(date.year.to_string());
+    }
+    parts.push(if count == 1 {
+        "1 song".to_string()
+    } else {
+        format!("{count} songs")
+    });
+    parts.push(album_length(total));
+    parts.join(" · ")
+}
+
+/// Artists on an album, main artist first, then by songs they appear on.
+fn album_artists(album: &Album, orchestra: &Orchestra) -> Vec<(Id, String, usize)> {
+    let mut counts: Vec<(Id, usize)> = Vec::new();
+    if let Some(main) = album.artist {
+        counts.push((main, 0));
+    }
+    for song in album.songs.iter().filter_map(|id| orchestra.get_song(id)) {
+        for &artist in &song.artists {
+            match counts.iter_mut().find(|(id, _)| *id == artist) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((artist, 1)),
+            }
+        }
+    }
+
+    let main = album.artist;
+    let mut artists: Vec<(Id, String, usize)> = counts
+        .into_iter()
+        .filter_map(|(id, n)| {
+            let artist = orchestra.get_artist(&id)?;
+            (artist.name != orchestra::indexer::UNKNOWN_ARTIST).then(|| (id, artist.name.clone(), n))
+        })
+        .collect();
+    artists.sort_by(|a, b| {
+        (Some(b.0) == main)
+            .cmp(&(Some(a.0) == main))
+            .then(b.2.cmp(&a.2))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    artists
+}
+
+/// One floating artist chip. `index` staggers the entrance and gives each
+/// chip its own bobbing rhythm so they never move in sync.
+fn artist_chip(
+    id: Id,
+    name: &str,
+    index: usize,
+    is_main: bool,
+    weight: f32,
+    (bg, fg): (Color, Color),
+    theme: Theme,
+) -> impl View<LibraryState, Message = LibraryMsg> + use<> {
+    const FLOAT: f32 = 5.0;
+
+    let chip = text(name)
+        .style(
+            Style::new()
+                .padding(Edges::symmetric(14., 6.))
+                .corner_radius(40.)
+                .bg_color(bg)
+                // Keeps chips visible when the cover color is close to the
+                // card's own (a white cover in the light theme).
+                .border(1., theme.fg().with_alpha(40))
+                .set_text_style(
+                    TextStyle::new()
+                        .font_size(13. + 9. * weight)
+                        .font_family(InterVariable.name())
+                        .font_weight(if is_main {
+                            FontWeight::BOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .color(fg),
+                )
+                .on_hover(|s| s.scale(1.06))
+                .on_active(|s| s.scale(0.96))
+                .transition_all(140., Curve::ease_out()),
+        )
+        .on_event(EventKind::Click, move |_| Some(LibraryMsg::OpenArtist(id)));
+
+    // Fade and grow in, one chip after the other; the whole group is in
+    // place within ~370 ms however many chips there are.
+    const ENTRANCE_MS: f64 = 220.0;
+    let delay = (30.0 * index as f64).min(150.0);
+    let entrance = Keyframes::new()
+        .keyframe(0.0, Style::new().opacity(0.).scale(0.85))
+        .keyframe(delay / (delay + ENTRANCE_MS), Style::new().opacity(0.).scale(0.85))
+        .keyframe(1.0, Style::new().opacity(1.).scale(1.0))
+        .duration_ms(delay + ENTRANCE_MS)
+        .curve(Curve::ease_out());
+
+    // Bob up and down a couple of times, then settle at rest: moving padding
+    // between bottom and top shifts the chip without changing the slot's
+    // size. One cycle is rest -> up -> down -> rest.
+    let rest = Style::new().padding(Edges::all(0.).top(FLOAT / 2.).bottom(FLOAT / 2.));
+    let up = Style::new().padding(Edges::all(0.).bottom(FLOAT));
+    let down = Style::new().padding(Edges::all(0.).top(FLOAT));
+    let float = Keyframes::new()
+        .keyframe(0.0, rest.clone())
+        .keyframe_with_curve(0.25, up, Curve::ease_out())
+        .keyframe_with_curve(0.75, down, Curve::ease_in_out())
+        .keyframe_with_curve(1.0, rest, Curve::ease_in())
+        .duration_ms(2600.0 + (index * 370 % 1300) as f64)
+        .repeat(Repeat::Times(2));
+
+    container((container((chip,)).animate_keyframes(entrance),)).animate_keyframes(float)
+}
+
 fn hovered_album_card(
     state: &LibraryState,
     orchestra: &Arc<Orchestra>,
     theme: Theme,
 ) -> impl View<LibraryState, Message = LibraryMsg> + use<> {
-    container((text("iuezduiezhdeziu"),)).style(
+    let album = state.hovered_album.and_then(|id| orchestra.get_album(&id));
+    let cover_color = album
+        .and_then(|album| album.cover)
+        .and_then(|cover| orchestra.get_cover(&cover))
+        .and_then(|cover| cover.swatches.first())
+        .map(|swatch| swatch.to_color());
+    // Tint the border with the cover, unless that makes it fainter than the
+    // neutral one (a white cover in the light theme).
+    let neutral = theme.fg().with_alpha(38);
+    let visibility = |c: Color| c.over(&theme.bg()).contrast_ratio(&theme.bg());
+    let border = cover_color
+        .map(|color| color.with_alpha(110))
+        .filter(|&tint| visibility(tint) >= visibility(neutral))
+        .unwrap_or(neutral);
+
+    let content = album.map(|album| {
+        let artists = album_artists(album, orchestra);
+        let max = artists.iter().map(|a| a.2).max().unwrap_or(1).max(1) as f32;
+
+        let swatches: Vec<Color> = album
+            .cover
+            .and_then(|c| orchestra.get_cover(&c))
+            .map(|c| c.swatches.iter().map(|s| s.to_color()).collect())
+            .unwrap_or_default();
+        let colors = move |i: usize| match swatches.get(i % swatches.len().max(1)) {
+            Some(&bg) => (bg, bg.get_tinted_contrast_text(4.5, 0.12)),
+            None => (clr!(ll_blue).with_alpha(38), theme.fg()),
+        };
+
+        let album_id = album.id;
+        let chips = keyed_sequence(artists.iter().enumerate().map(|(i, (id, name, n))| {
+            let is_main = Some(*id) == album.artist;
+            let weight = if is_main { 1.0 } else { *n as f32 / max };
+            keyed(
+                (album_id, *id),
+                artist_chip(*id, name, i, is_main, weight, colors(i), theme),
+            )
+        }));
+
+        let count = artists.len();
+        column((
+            column((
+                text(&album.name).style(
+                    Style::new().width(Size::Fill).set_text_style(
+                        TextStyle::new()
+                            .font_size(18.)
+                            .font_weight(FontWeight::BOLD)
+                            .font_family(InterVariable.name())
+                            .color(theme.fg())
+                            .wrap(true),
+                    ),
+                ),
+                text(&if count == 1 {
+                    "1 artist".to_string()
+                } else {
+                    format!("{count} artists")
+                })
+                .style(Style::new().apply(theme.subtitle(None))),
+            ))
+            .style(Style::new().gap(2.).width(Size::Fill)),
+            // mtk has no align-content: center the wrapped chips vertically by
+            // letting a column fill the space around a content-sized row.
+            column((row(chips).style(
+                Style::new()
+                    .width(Size::Fill)
+                    .flex_wrap(FlexWrap::Wrap)
+                    .justify_content(JustifyContent::Center)
+                    .align_items(AlignItems::Center)
+                    .gap(10.),
+            ),))
+            .style(
+                Style::new()
+                    .width(Size::Fill)
+                    .flex_grow(1.)
+                    .justify_content(JustifyContent::Center),
+            ),
+            text(&album_meta_line(album, orchestra))
+                .style(Style::new().width(Size::Fill).apply(theme.subtitle(None))),
+        ))
+        .style(Style::new().width(Size::Fill).height(Size::Fill).gap(16.))
+    });
+
+    container((
+        content,
+        album.is_none().then_some(
+            text("Hover above an interactable element on the left").style(
+                Style::new().width(Size::Fill).set_text_style(
+                    TextStyle::new()
+                        .italic()
+                        .font_family(InterVariable.name())
+                        .color(theme.fg().with_alpha(133))
+                        .wrap(true),
+                ),
+            ),
+        ),
+    ))
+    .style(
         Style::new()
             .width(Size::Percent(0.4))
             .height(Size::Percent(0.8))
-            .padding(Edges::all(10.))
+            .padding(Edges::all(16.))
             .gap(10.)
             .corner_radius(12.)
-            .border(2., theme.fg().with_alpha(38)),
+            .border(2., border)
+            .transition(TransitionProperty::BorderColor, 300., Curve::ease_in_out()),
     )
 }
 
@@ -615,7 +854,6 @@ pub fn album_pill(
         .map(|e| e.to_color())
         .unwrap_or(theme.fg());
 
-    let song_count = album.songs.len();
     let name = &album.name;
     let id = album.id;
 
@@ -627,33 +865,18 @@ pub fn album_pill(
                 .bg_color(main_color)
                 .corner_radius(4.),
         ),
-        column((
-            text(name).style(
-                Style::new()
-                    .set_text_style(
-                        TextStyle::new()
-                            .font_size(14.)
-                            .font_family(InterVariable.name())
-                            .font_style(FontStyle::Italic)
-                            .color(theme.fg()),
-                    )
-                    .width(Size::Fill),
-            ),
-            text(if song_count > 1 {
-                format!("{} songs", song_count)
-            } else {
-                format!("{} song", song_count)
-            })
-            .style(
-                Style::new().set_text_style(
+        text(name).style(
+            Style::new()
+                .set_text_style(
                     TextStyle::new()
-                        .font_size(12.)
+                        .font_size(14.)
                         .font_family(InterVariable.name())
-                        .color(theme.fg().with_alphaf(0.5)),
-                ),
-            ),
-        ))
-        .style(Style::new().gap(2.).flex_grow(1.).width(Size::Fill)),
+                        .font_style(FontStyle::Italic)
+                        .color(theme.fg()),
+                )
+                .flex_grow(1.)
+                .width(Size::Fill),
+        ),
     ))
     .style(
         Style::new()
@@ -671,6 +894,10 @@ pub fn album_pill(
     .on_event(EventKind::HoverIn, move |_| {
         Some(LibraryMsg::HoverAlbum(id))
     })
+    .on_event(EventKind::HoverOut, move |_| {
+        Some(LibraryMsg::HoverAlbumQuit(id))
+    })
+    .on_event(EventKind::Click, move |_| Some(LibraryMsg::ClickAlbum(id)))
 }
 
 pub fn songs_list(
@@ -780,4 +1007,17 @@ pub fn render(
             .padding(Edges::lr(30.).top(20.).right(60.))
             .bg_color(theme.bg()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn album_length_format() {
+        assert_eq!(album_length(Duration::from_secs(38)), "38 s");
+        assert_eq!(album_length(Duration::from_secs(44 * 60 + 59)), "44 min");
+        assert_eq!(album_length(Duration::from_secs(3600)), "1 h");
+        assert_eq!(album_length(Duration::from_secs(4320)), "1 h 12 min");
+    }
 }

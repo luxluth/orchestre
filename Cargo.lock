@@ -2557,12 +2557,12 @@ dependencies = [
 [[package]]
 name = "mtk-layout"
 version = "0.1.0-beta.4"
-source = "git+https://github.com/luxluth/mtk.git?branch=master#c5ca07173f4ace4242bcb88718d544eedaf54a1b"
+source = "git+https://github.com/luxluth/mtk.git?branch=master#9b1c171e4168188b7c5a625c7cc0f8edc43f8b3f"
 
 [[package]]
 name = "mtk-macro"
 version = "0.1.0-beta.4"
-source = "git+https://github.com/luxluth/mtk.git?branch=master#c5ca07173f4ace4242bcb88718d544eedaf54a1b"
+source = "git+https://github.com/luxluth/mtk.git?branch=master#9b1c171e4168188b7c5a625c7cc0f8edc43f8b3f"
 dependencies = [
  "quote",
  "syn 3.0.10",
@@ -2571,7 +2571,7 @@ dependencies = [
 [[package]]
 name = "mtk-rs"
 version = "0.1.0-beta.4"
-source = "git+https://github.com/luxluth/mtk.git?branch=master#c5ca07173f4ace4242bcb88718d544eedaf54a1b"
+source = "git+https://github.com/luxluth/mtk.git?branch=master#9b1c171e4168188b7c5a625c7cc0f8edc43f8b3f"
 dependencies = [
  "accesskit",
  "bytemuck",
