@@ -4,6 +4,7 @@
 //! # ~/.config/orchestre/orchestre.conf
 //! music_dir = /home/me/Music
 //! music_dir = /mnt/nas/Albums
+//! tuning_432 = true
 //! ```
 //!
 //! One `key = value` per line; `#` starts a comment. A key may repeat when
@@ -14,10 +15,22 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     /// Folders whose audio files make up the library.
     pub music_dirs: Vec<PathBuf>,
+    /// Play everything retuned from A4 = 440 Hz to 432 Hz (slowed down by
+    /// 432/440, about 1.8%).
+    pub tuning_432: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            music_dirs: Vec::new(),
+            tuning_432: true,
+        }
+    }
 }
 
 impl Config {
@@ -66,6 +79,14 @@ impl Config {
                 ("music_dir", dir) if !dir.is_empty() => {
                     config.add_music_dir(PathBuf::from(dir));
                 }
+                ("tuning_432", value) => match value {
+                    "true" => config.tuning_432 = true,
+                    "false" => config.tuning_432 = false,
+                    _ => log::warn!(
+                        "orchestre.conf:{}: tuning_432 must be `true` or `false`",
+                        n + 1
+                    ),
+                },
                 (key, _) => log::warn!("orchestre.conf:{}: unknown key `{key}`", n + 1),
             }
         }
@@ -77,6 +98,8 @@ impl Config {
         for dir in &self.music_dirs {
             out.push_str(&format!("music_dir = {}\n", dir.display()));
         }
+        out.push_str("\n# Retune playback from 440 Hz to 432 Hz.\n");
+        out.push_str(&format!("tuning_432 = {}\n", self.tuning_432));
         out
     }
 
@@ -102,8 +125,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tuning_432_defaults_to_on() {
+        assert!(Config::default().tuning_432);
+        assert!(Config::parse("music_dir = /x\n").tuning_432);
+        assert!(!Config::parse("tuning_432 = false\n").tuning_432);
+        assert!(
+            Config::parse("tuning_432 = nope\n").tuning_432,
+            "invalid keeps default"
+        );
+    }
+
+    #[test]
     fn round_trip() {
         let mut config = Config::default();
+        config.tuning_432 = false;
         config.add_music_dir("/music/a b".into());
         config.add_music_dir("/music/c=d".into());
         assert!(!config.add_music_dir("/music/a b".into()));

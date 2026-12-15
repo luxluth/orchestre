@@ -18,6 +18,7 @@ use crate::{
     orchestra::{
         Orchestra,
         audio::{GlobalPlayerCmd, MusicPlayer, PlayerMsg},
+        config::Config,
         mu_thread::{Mu, MuCommand, OrchestraMsg},
         track::{Album, Id, Song},
     },
@@ -347,6 +348,9 @@ fn main() {
     };
 
     let progress_ref = orchestra_mgr.progress_raw.clone();
+    let _ = orchestra_mgr
+        .mp_sx
+        .send(GlobalPlayerCmd::SetTuning432(Config::load().tuning_432));
 
     let mut window = Window::with(orchestra_mgr, update, app);
     window = fonts::Font::Iosevka.load(window);

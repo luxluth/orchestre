@@ -1,16 +1,24 @@
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use std::{collections::HashMap, sync::mpsc};
 
 use mtk::windowing::WindowHandle;
 use rand::seq::SliceRandom;
+use rodio::source::EmptyCallback;
 use uuid::Uuid;
 
 use crate::orchestra::Orchestra;
 use crate::orchestra::track::{Id, MusicCollection};
 
-use super::source::AudioSource;
+use super::source::{Output, playback_speed, track_source};
+
+/// The next track is appended to the output this long before the current one
+/// ends, so it starts without a gap. Must exceed the heartbeat period.
+const PRELOAD_WINDOW: Duration = Duration::from_secs(3);
+/// While playing, the player thread wakes up this often (progress ticks and
+/// preloading).
+const HEARTBEAT: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueueItem {
@@ -27,28 +35,67 @@ impl QueueItem {
     }
 }
 
+/// The track the output is playing.
 pub struct PlayingSong {
     pub queue_id: Uuid,
     pub song_id: Id,
     pub qorigin: QueueKind,
-    pub source: AudioSource,
+    pub duration: Duration,
+    /// Identifies this track's end-of-track event.
+    token: u64,
+}
+
+/// A track appended to the output after the current one, not started yet.
+struct Preloaded {
+    next: Next,
+    token: u64,
+}
+
+/// What plays after the current track, and how the queue moves to it.
+#[derive(Clone, Copy)]
+struct Next {
+    item: QueueItem,
+    kind: QueueKind,
+    step: Step,
+}
+
+#[derive(Clone, Copy)]
+enum Step {
+    /// Play the current track again (loop track).
+    Repeat,
+    /// Take the front of the override queue.
+    Override,
+    /// Move the cursor in the normal queue.
+    Cursor(usize),
 }
 
 pub struct MusicPlayer {
     pub playback_queue: Vec<QueueItem>,
     pub override_queue: Vec<QueueItem>,
     pub order: Vec<usize>,
+    /// Position in `order` of the current normal-queue track, or of the
+    /// next one to play when `cursor_played` is false.
     pub cursor: usize,
+    /// Whether the track at `cursor` has started playing. Override tracks
+    /// do not move the cursor, so after one the queue resumes past it.
+    cursor_played: bool,
 
     pub playing_song: Option<PlayingSong>,
+    preloaded: Option<Preloaded>,
     pub history: Vec<QueueItem>,
 
     pub loop_mode: LoopMode,
     pub is_shuffled: bool,
 
     rx: mpsc::Receiver<GlobalPlayerCmd>,
+    /// Lets end-of-track callbacks on the audio thread reach this thread.
+    tx: mpsc::Sender<GlobalPlayerCmd>,
+    output: Option<Output>,
+    next_token: u64,
+    tuning_432: bool,
+    agc_enabled: Arc<AtomicBool>,
     orchestra: Option<Arc<Orchestra>>,
-    progress_ref: Option<Arc<AtomicU64>>,
+    progress_ref: Arc<AtomicU64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,6 +127,12 @@ pub enum GlobalPlayerCmd {
     ClearQueue,
     Play,
     Next,
+    /// Turns the 432 Hz retuning on or off, also for the playing track.
+    SetTuning432(bool),
+    /// Sent by the audio thread when the track with this token finished.
+    TrackEnded {
+        token: u64,
+    },
 }
 
 #[derive(Clone)]
@@ -96,16 +149,23 @@ impl MusicPlayer {
                 override_queue: Vec::new(),
                 order: Vec::new(),
                 cursor: 0,
+                cursor_played: false,
 
                 playing_song: None,
+                preloaded: None,
                 history: Vec::new(),
 
                 loop_mode: LoopMode::default(),
                 is_shuffled: false,
 
                 rx,
+                tx: sx.clone(),
+                output: None,
+                next_token: 0,
+                tuning_432: true,
+                agc_enabled: Arc::new(AtomicBool::new(true)),
                 orchestra: None,
-                progress_ref: None,
+                progress_ref: Arc::new(AtomicU64::new(0)),
             },
             sx,
         )
@@ -123,31 +183,35 @@ impl MusicPlayer {
                 }
             }
             GlobalPlayerCmd::Play => {
-                if let Some(orch) = self.orchestra.clone() {
-                    if let Some(ps) = self.playing_song.as_ref() {
-                        if ps.source.is_paused() {
-                            ps.source.play();
-                            return;
-                        }
-                    }
-                    // Start playback of the track currently at cursor
-                    if self.cursor < self.order.len() {
-                        let actual_idx = self.order[self.cursor];
-                        let item = self.playback_queue[actual_idx];
-                        self.load_and_play(item, QueueKind::Normal, &orch.collection);
-                    }
+                if self.is_paused() {
+                    self.resume();
+                    return;
+                }
+                // Start the track at the cursor, replacing whatever plays.
+                if self.cursor < self.order.len() {
+                    let item = self.playback_queue[self.order[self.cursor]];
+                    let next = Next {
+                        item,
+                        kind: QueueKind::Normal,
+                        step: Step::Cursor(self.cursor),
+                    };
+                    self.advance(next, false);
+                    self.start_current();
                 }
             }
             GlobalPlayerCmd::Next => {
-                if let Some(orch) = self.orchestra.clone() {
-                    self.next(&orch.collection);
-                } else {
-                    // TODO: should be unreachable!()
-                }
+                self.skip_to_next();
             }
             GlobalPlayerCmd::ClearQueue => {
                 self.clear_queue();
             }
+            GlobalPlayerCmd::SetTuning432(enabled) => {
+                self.tuning_432 = enabled;
+                if let Some(output) = self.output.as_ref() {
+                    output.player.set_speed(playback_speed(enabled));
+                }
+            }
+            GlobalPlayerCmd::TrackEnded { token } => self.on_track_ended(token),
         }
     }
 
@@ -156,42 +220,32 @@ impl MusicPlayer {
     where
         M: From<PlayerMsg> + Send + 'static,
     {
-        self.progress_ref = Some(progress_ref);
+        self.progress_ref = progress_ref;
         std::thread::Builder::new()
             .name("musicplayer".to_string())
             .spawn(move || {
                 loop {
-                    let is_active = self
-                        .playing_song
-                        .as_ref()
-                        .map_or(false, |ps| ps.source.is_playing());
-
-                    let cmd_res = if is_active {
-                        self.rx.recv_timeout(Duration::from_millis(500))
+                    let cmd = if self.is_playing() {
+                        match self.rx.recv_timeout(HEARTBEAT) {
+                            Ok(cmd) => Some(cmd),
+                            Err(mpsc::RecvTimeoutError::Timeout) => None,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
                     } else {
-                        self.rx
-                            .recv()
-                            .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                        match self.rx.recv() {
+                            Ok(cmd) => Some(cmd),
+                            Err(_) => break,
+                        }
                     };
 
-                    match cmd_res {
-                        Ok(cmd) => {
-                            self.handle_cmd(cmd);
+                    match cmd {
+                        Some(cmd) => self.handle_cmd(cmd),
+                        None => {
+                            let _ = handle.send(M::from(PlayerMsg::Tick(self.elapsed())));
                         }
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            // Heartbeat tick:
-                            if let Some(ps) = self.playing_song.as_ref() {
-                                let elapsed = ps.source.elapsed();
-                                let _ = handle.send(M::from(PlayerMsg::Tick(elapsed)));
-                            }
-
-                            // Auto-advance if track finished
-                            if let Some(orch) = self.orchestra.clone() {
-                                self.update(&orch.collection);
-                            }
-                        }
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
+
+                    self.preload_if_due();
                 }
             })
             .unwrap();
@@ -239,6 +293,7 @@ impl MusicPlayer {
         if self.playback_queue.is_empty() {
             self.order.clear();
             self.cursor = 0;
+            self.cursor_played = false;
             return;
         }
 
@@ -282,6 +337,7 @@ impl MusicPlayer {
                 let all_indices: Vec<usize> = (0..self.playback_queue.len()).collect();
                 self.order = balanced_shuffle(&all_indices, key_extractor);
                 self.cursor = 0;
+                self.cursor_played = false;
             }
         } else {
             // Restore chronological order and reposition cursor to the active track
@@ -302,37 +358,56 @@ impl MusicPlayer {
         self.order.clear();
         self.history.clear();
         self.cursor = 0;
+        self.cursor_played = false;
     }
 
-    fn load_and_play(&mut self, item: QueueItem, qorigin: QueueKind, collection: &MusicCollection) {
-        let Some(song) = collection.songs.get(&item.song_id) else {
-            return;
-        };
+    /// What comes after the current track. `auto` is true when the current
+    /// track ended by itself: only then does "loop track" repeat it.
+    fn peek_next(&self, auto: bool) -> Option<Next> {
+        if auto && self.loop_mode == LoopMode::Track {
+            if let Some(ps) = self.playing_song.as_ref() {
+                return Some(Next {
+                    item: QueueItem {
+                        queue_id: ps.queue_id,
+                        song_id: ps.song_id,
+                    },
+                    kind: ps.qorigin,
+                    step: Step::Repeat,
+                });
+            }
+        }
 
-        eprintln!("[debug]: song to play :: {song:?}");
-
-        let mut source = AudioSource::new(
-            song.file_path.clone(),
-            song.duration,
-            true,
-            self.progress_ref.clone().unwrap(),
-        );
-
-        if source.sync() {
-            source.play();
-            self.playing_song = Some(PlayingSong {
-                queue_id: item.queue_id,
-                song_id: item.song_id,
-                qorigin,
-                source,
+        if let Some(&item) = self.override_queue.first() {
+            return Some(Next {
+                item,
+                kind: QueueKind::Override,
+                step: Step::Override,
             });
         }
+
+        let next_cursor = self.cursor + self.cursor_played as usize;
+        let cursor = if next_cursor < self.order.len() {
+            next_cursor
+        } else if self.loop_mode == LoopMode::Queue && !self.order.is_empty() {
+            0
+        } else {
+            return None;
+        };
+
+        Some(Next {
+            item: self.playback_queue[self.order[cursor]],
+            kind: QueueKind::Normal,
+            step: Step::Cursor(cursor),
+        })
     }
 
-    /// Transitions to the next song in queue
-    pub fn next(&mut self, collection: &MusicCollection) -> bool {
+    /// Moves the queue to `next` and makes it the current track (without
+    /// touching the output). The previous track goes to the history if it
+    /// came from the normal queue and `record_history` is set.
+    fn advance(&mut self, next: Next, record_history: bool) {
         if let Some(ps) = self.playing_song.as_ref() {
-            if ps.qorigin == QueueKind::Normal {
+            let repeat = matches!(next.step, Step::Repeat);
+            if record_history && !repeat && ps.qorigin == QueueKind::Normal {
                 self.history.push(QueueItem {
                     queue_id: ps.queue_id,
                     song_id: ps.song_id,
@@ -340,68 +415,257 @@ impl MusicPlayer {
             }
         }
 
-        if !self.override_queue.is_empty() {
-            let item = self.override_queue.remove(0);
-            self.load_and_play(item, QueueKind::Override, collection);
-            return true;
+        match next.step {
+            Step::Repeat => {}
+            Step::Override => {
+                if self.override_queue.first().map(|i| i.queue_id) == Some(next.item.queue_id) {
+                    self.override_queue.remove(0);
+                }
+            }
+            Step::Cursor(cursor) => {
+                self.cursor = cursor;
+                self.cursor_played = true;
+            }
         }
 
-        let next_cursor = match &self.playing_song {
-            Some(ps) if ps.qorigin == QueueKind::Normal => self.cursor + 1,
-            _ => self.cursor,
+        let duration = self.song_duration(next.item.song_id);
+        self.playing_song = Some(PlayingSong {
+            queue_id: next.item.queue_id,
+            song_id: next.item.song_id,
+            qorigin: next.kind,
+            duration,
+            token: 0,
+        });
+    }
+
+    fn song_duration(&self, song_id: Id) -> Duration {
+        self.orchestra
+            .as_ref()
+            .and_then(|o| o.get_song(&song_id))
+            .map_or(Duration::ZERO, |s| s.duration)
+    }
+
+    fn output(&mut self) -> Option<&Output> {
+        if self.output.is_none() {
+            match Output::open(playback_speed(self.tuning_432)) {
+                Ok(output) => self.output = Some(output),
+                Err(e) => log::error!("cannot open the audio output: {e}"),
+            }
+        }
+        self.output.as_ref()
+    }
+
+    /// Appends `song_id` to the output, followed by an end-of-track callback.
+    /// Returns the callback's token.
+    fn append_track(&mut self, song_id: Id) -> Option<u64> {
+        let path = self
+            .orchestra
+            .as_ref()?
+            .get_song(&song_id)?
+            .file_path
+            .clone();
+        let source = match track_source(&path, self.agc_enabled.clone(), self.progress_ref.clone())
+        {
+            Ok(source) => source,
+            Err(e) => {
+                log::error!("cannot play {}: {e}", path.display());
+                return None;
+            }
         };
 
-        if next_cursor < self.order.len() {
-            self.cursor = next_cursor;
-            let actual_idx = self.order[self.cursor];
-            let item = self.playback_queue[actual_idx];
-            self.load_and_play(item, QueueKind::Normal, collection);
-            return true;
-        } else {
-            self.playing_song = None;
-            return false;
+        self.next_token += 1;
+        let token = self.next_token;
+        let tx = self.tx.clone();
+        let on_end = EmptyCallback::new(Box::new(move || {
+            let _ = tx.send(GlobalPlayerCmd::TrackEnded { token });
+        }));
+
+        let output = self.output()?;
+        output.player.append(source);
+        output.player.append(on_end);
+        log::debug!("queued {} (token {token})", path.display());
+        Some(token)
+    }
+
+    /// Replaces whatever the output plays with the current track.
+    fn start_current(&mut self) {
+        self.preloaded = None;
+        if let Some(output) = self.output() {
+            output.player.clear();
+        }
+        self.progress_ref.store(0, Ordering::Relaxed);
+
+        let Some(song_id) = self.playing_song.as_ref().map(|ps| ps.song_id) else {
+            return;
+        };
+        match self.append_track(song_id) {
+            Some(token) => {
+                if let Some(ps) = self.playing_song.as_mut() {
+                    ps.token = token;
+                }
+                if let Some(output) = self.output() {
+                    output.player.play();
+                }
+            }
+            None => self.playing_song = None,
         }
     }
 
-    pub fn previous(&mut self, collection: &MusicCollection) {
-        if let Some(ps) = self.playing_song.as_ref() {
-            if ps.source.elapsed() > Duration::from_secs(5) {
-                let _ = ps.source.seek(Duration::from_secs(0));
-                return;
+    fn stop(&mut self) {
+        self.playing_song = None;
+        self.preloaded = None;
+        if let Some(output) = self.output.as_ref() {
+            output.player.clear();
+        }
+        self.progress_ref.store(0, Ordering::Relaxed);
+    }
+
+    /// Appends the next track once the current one is about to end.
+    fn preload_if_due(&mut self) {
+        if self.preloaded.is_some() || !self.is_playing() {
+            return;
+        }
+        let Some(ps) = self.playing_song.as_ref() else {
+            return;
+        };
+        let left = ps.duration.saturating_sub(self.elapsed());
+        if left.div_f32(playback_speed(self.tuning_432)) > PRELOAD_WINDOW {
+            return;
+        }
+        let Some(next) = self.peek_next(true) else {
+            return;
+        };
+        if let Some(token) = self.append_track(next.item.song_id) {
+            self.preloaded = Some(Preloaded { next, token });
+        }
+    }
+
+    /// The track with `token` finished on its own.
+    fn on_track_ended(&mut self, token: u64) {
+        if self.playing_song.as_ref().map(|ps| ps.token) != Some(token) {
+            return; // stale: that track was skipped or cleared
+        }
+
+        let preloaded = self.preloaded.take();
+        let Some(next) = self.peek_next(true) else {
+            self.stop();
+            return;
+        };
+
+        self.advance(next, true);
+        match preloaded {
+            // Already playing, gaplessly.
+            Some(p) if p.next.item.queue_id == next.item.queue_id => {
+                if let Some(ps) = self.playing_song.as_mut() {
+                    ps.token = p.token;
+                }
             }
+            // Nothing preloaded, or the queue changed after preloading.
+            _ => self.start_current(),
+        }
+    }
+
+    /// Skips to the next track now.
+    pub fn skip_to_next(&mut self) -> bool {
+        match self.peek_next(false) {
+            Some(next) => {
+                self.advance(next, true);
+                self.start_current();
+                true
+            }
+            None => {
+                self.stop();
+                false
+            }
+        }
+    }
+
+    pub fn previous(&mut self) {
+        if self.elapsed() > Duration::from_secs(5) {
+            self.seek(Duration::ZERO);
+            return;
         }
 
         if let Some(ps) = self.playing_song.as_ref() {
             if ps.qorigin == QueueKind::Override {
                 if self.cursor < self.order.len() {
-                    let actual_idx = self.order[self.cursor];
-                    let item = self.playback_queue[actual_idx];
-                    self.load_and_play(item, QueueKind::Normal, collection);
+                    let item = self.playback_queue[self.order[self.cursor]];
+                    let next = Next {
+                        item,
+                        kind: QueueKind::Normal,
+                        step: Step::Cursor(self.cursor),
+                    };
+                    self.advance(next, false);
+                    self.start_current();
                 }
                 return;
             }
         }
 
         let Some(prev_item) = self.history.pop() else {
-            if let Some(ps) = self.playing_song.as_ref() {
-                let _ = ps.source.seek(Duration::from_secs(0));
-            }
+            self.seek(Duration::ZERO);
             return;
         };
 
-        self.cursor = self.cursor.saturating_sub(1);
-        self.load_and_play(prev_item, QueueKind::Normal, collection);
+        let next = Next {
+            item: prev_item,
+            kind: QueueKind::Normal,
+            step: Step::Cursor(self.cursor.saturating_sub(1)),
+        };
+        self.advance(next, false);
+        self.start_current();
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        Duration::from_micros(self.progress_ref.load(Ordering::Relaxed))
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.playing_song.is_some() && self.output.as_ref().is_some_and(|o| !o.player.is_paused())
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.playing_song.is_some() && self.output.as_ref().is_some_and(|o| o.player.is_paused())
+    }
+
+    pub fn pause(&self) {
+        if let Some(output) = self.output.as_ref() {
+            output.player.pause();
+        }
+    }
+
+    pub fn resume(&self) {
+        if let Some(output) = self.output.as_ref() {
+            output.player.play();
+        }
+    }
+
+    /// Seeks within the current track. A preloaded next track is unaffected.
+    pub fn seek(&self, position: Duration) {
+        if let Some(output) = self.output.as_ref() {
+            match output.player.try_seek(position) {
+                Ok(()) => self
+                    .progress_ref
+                    .store(position.as_micros() as u64, Ordering::Relaxed),
+                Err(e) => log::warn!("seek failed: {e}"),
+            }
+        }
+    }
+
+    pub fn set_volume(&self, volume: f32) {
+        if let Some(output) = self.output.as_ref() {
+            output.player.set_volume(volume);
+        }
+    }
+
+    pub fn set_agc_enabled(&self, enabled: bool) {
+        self.agc_enabled.store(enabled, Ordering::Relaxed);
     }
 
     pub fn queue<'a>(&'a self, qkind: QueueKind) -> Box<dyn Iterator<Item = &'a QueueItem> + 'a> {
         match qkind {
             QueueKind::Normal => {
-                let start = match &self.playing_song {
-                    Some(ps) if ps.qorigin == QueueKind::Normal => {
-                        (self.cursor + 1).min(self.order.len())
-                    }
-                    _ => self.cursor.min(self.order.len()),
-                };
+                let start = (self.cursor + self.cursor_played as usize).min(self.order.len());
 
                 Box::new(
                     self.order[start..]
@@ -413,68 +677,21 @@ impl MusicPlayer {
         }
     }
 
-    pub fn update(&mut self, collection: &MusicCollection) {
-        let has_ended = self
-            .playing_song
-            .as_ref()
-            .map_or(false, |ps| ps.source.has_ended());
-
-        if !has_ended {
-            return;
-        }
-
-        if self.loop_mode == LoopMode::Track {
-            if let Some(ps) = self.playing_song.as_ref() {
-                let item = QueueItem {
-                    queue_id: ps.queue_id,
-                    song_id: ps.song_id,
-                };
-                let qorigin = ps.qorigin;
-                self.load_and_play(item, qorigin, collection);
-                return;
-            }
-        }
-
-        self.next(collection);
-
-        if self.playing_song.is_none()
-            && self.loop_mode == LoopMode::Queue
-            && !self.order.is_empty()
-        {
-            self.cursor = 0;
-            let actual_idx = self.order[0];
-            let item = self.playback_queue[actual_idx];
-            self.load_and_play(item, QueueKind::Normal, collection);
-        }
-    }
-
     pub fn set_loop_mode(&mut self, mode: LoopMode) {
         self.loop_mode = mode;
     }
 }
 
 impl MusicPlayer {
-    pub fn play_by_id(
-        &mut self,
-        queue_id: Uuid,
-        qkind: QueueKind,
-        collection: &MusicCollection,
-    ) -> bool {
+    pub fn play_by_id(&mut self, queue_id: Uuid, qkind: QueueKind) -> bool {
         match qkind {
             QueueKind::Normal => {
                 let found_pos = self
                     .order
                     .iter()
-                    .enumerate()
-                    .find_map(|(pos, &actual_idx)| {
-                        if self.playback_queue[actual_idx].queue_id == queue_id {
-                            Some((pos, actual_idx))
-                        } else {
-                            None
-                        }
-                    });
+                    .position(|&actual_idx| self.playback_queue[actual_idx].queue_id == queue_id);
 
-                let Some((target_pos, actual_idx)) = found_pos else {
+                let Some(target_pos) = found_pos else {
                     return false;
                 };
 
@@ -487,23 +704,32 @@ impl MusicPlayer {
                     }
                 }
 
-                self.cursor = target_pos;
-                let item = self.playback_queue[actual_idx];
-                self.load_and_play(item, QueueKind::Normal, collection);
+                let next = Next {
+                    item: self.playback_queue[self.order[target_pos]],
+                    kind: QueueKind::Normal,
+                    step: Step::Cursor(target_pos),
+                };
+                self.advance(next, false);
+                self.start_current();
                 true
             }
             QueueKind::Override => {
-                let pos = self
+                let Some(idx) = self
                     .override_queue
                     .iter()
-                    .position(|item| item.queue_id == queue_id);
-
-                let Some(idx) = pos else {
+                    .position(|item| item.queue_id == queue_id)
+                else {
                     return false;
                 };
 
                 let item = self.override_queue.remove(idx);
-                self.load_and_play(item, QueueKind::Override, collection);
+                let next = Next {
+                    item,
+                    kind: QueueKind::Override,
+                    step: Step::Repeat, // already removed from the queue
+                };
+                self.advance(next, false);
+                self.start_current();
                 true
             }
         }
@@ -578,4 +804,182 @@ fn balanced_shuffle<T: Clone, K: std::hash::Hash + Eq>(
     }
 
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::orchestra::track::Song;
+
+    fn player_with(songs: &[&str]) -> (MusicPlayer, Vec<Id>) {
+        let mut orchestra = Orchestra::new();
+        let ids: Vec<Id> = songs
+            .iter()
+            .map(|name| {
+                let id = Id::from_bytes(name);
+                let mut song = Song::new(id, PathBuf::from(name));
+                song.duration = Duration::from_secs(60);
+                orchestra.collection.songs.insert(id, song);
+                id
+            })
+            .collect();
+        let (mut player, _tx) = MusicPlayer::new();
+        player.orchestra = Some(Arc::new(orchestra));
+        for &id in &ids {
+            player.enqueue(id);
+        }
+        (player, ids)
+    }
+
+    /// Makes `next` current without touching any audio output.
+    fn go(player: &mut MusicPlayer, auto: bool) -> Option<Id> {
+        let next = player.peek_next(auto)?;
+        player.advance(next, true);
+        Some(next.item.song_id)
+    }
+
+    fn start(player: &mut MusicPlayer) {
+        let next = Next {
+            item: player.playback_queue[player.order[0]],
+            kind: QueueKind::Normal,
+            step: Step::Cursor(0),
+        };
+        player.advance(next, false);
+    }
+
+    #[test]
+    fn plays_through_the_queue_in_order() {
+        let (mut p, ids) = player_with(&["a", "b", "c"]);
+        start(&mut p);
+        assert_eq!(go(&mut p, true), Some(ids[1]));
+        assert_eq!(go(&mut p, true), Some(ids[2]));
+        assert_eq!(go(&mut p, true), None);
+        assert_eq!(
+            p.history.iter().map(|i| i.song_id).collect::<Vec<_>>(),
+            [ids[0], ids[1]]
+        );
+    }
+
+    #[test]
+    fn override_queue_comes_first_and_keeps_the_cursor() {
+        let (mut p, ids) = player_with(&["a", "b"]);
+        start(&mut p);
+        let extra = Id::from_bytes("x");
+        p.enqueue_next(extra);
+        assert_eq!(go(&mut p, true), Some(extra));
+        assert!(p.override_queue.is_empty());
+        // Back to the normal queue where it left off.
+        assert_eq!(go(&mut p, true), Some(ids[1]));
+    }
+
+    #[test]
+    fn upcoming_queue_skips_played_tracks() {
+        let (mut p, ids) = player_with(&["a", "b", "c"]);
+        let upcoming = |p: &MusicPlayer| {
+            p.queue(QueueKind::Normal)
+                .map(|i| i.song_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(upcoming(&p), ids, "nothing played yet");
+        start(&mut p);
+        assert_eq!(upcoming(&p), [ids[1], ids[2]]);
+        p.enqueue_next(Id::from_bytes("x"));
+        go(&mut p, true); // override playing
+        assert_eq!(upcoming(&p), [ids[1], ids[2]]);
+    }
+
+    #[test]
+    fn loop_track_repeats_only_when_the_track_ends_by_itself() {
+        let (mut p, ids) = player_with(&["a", "b"]);
+        p.set_loop_mode(LoopMode::Track);
+        start(&mut p);
+        assert_eq!(go(&mut p, true), Some(ids[0]));
+        assert!(p.history.is_empty(), "a repeat is not history");
+        assert_eq!(
+            go(&mut p, false),
+            Some(ids[1]),
+            "manual next skips the loop"
+        );
+    }
+
+    #[test]
+    fn loop_queue_wraps_around() {
+        let (mut p, ids) = player_with(&["a", "b"]);
+        p.set_loop_mode(LoopMode::Queue);
+        start(&mut p);
+        assert_eq!(go(&mut p, true), Some(ids[1]));
+        assert_eq!(go(&mut p, true), Some(ids[0]));
+    }
+
+    #[test]
+    fn stale_track_end_is_ignored() {
+        let (mut p, ids) = player_with(&["a", "b"]);
+        start(&mut p);
+        p.playing_song.as_mut().unwrap().token = 7;
+        p.on_track_ended(3);
+        assert_eq!(p.playing_song.as_ref().unwrap().song_id, ids[0]);
+    }
+
+    /// Plays real files through the real output, muted: seeks near the end
+    /// of a track and checks the next one takes over through the preload.
+    ///
+    /// `cargo test -- --ignored gapless_handoff --nocapture`
+    #[test]
+    #[ignore]
+    fn gapless_handoff() {
+        let cache = std::env::temp_dir().join(format!("orchestre-audio-{}", std::process::id()));
+        // SAFETY: set before anything reads the environment.
+        unsafe { std::env::set_var("XDG_CACHE_HOME", &cache) };
+        let root = dirs::home_dir().unwrap().join("Music");
+        let collection =
+            crate::orchestra::indexer::build_collection(&[root], &MusicCollection::new(), |_| {});
+        let mut songs: Vec<&Song> = collection
+            .songs
+            .values()
+            .filter(|s| s.duration > Duration::from_secs(10))
+            .collect();
+        songs.sort_by_key(|s| s.file_path.clone());
+        let (first, second) = (songs[0].clone(), songs[1].clone());
+
+        let mut orchestra = Orchestra::new();
+        orchestra.collection = collection.clone();
+        let (mut p, _tx) = MusicPlayer::new();
+        p.orchestra = Some(Arc::new(orchestra));
+        p.enqueue(first.id);
+        p.enqueue(second.id);
+
+        p.handle_cmd(GlobalPlayerCmd::Play);
+        p.set_volume(0.0);
+        assert_eq!(p.playing_song.as_ref().unwrap().song_id, first.id);
+        p.seek(first.duration - Duration::from_secs(2));
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        let mut handed_off = false;
+        while std::time::Instant::now() < deadline {
+            if let Ok(cmd) = p.rx.recv_timeout(HEARTBEAT) {
+                let ended = matches!(cmd, GlobalPlayerCmd::TrackEnded { .. });
+                p.handle_cmd(cmd);
+                if ended {
+                    handed_off = true;
+                    break;
+                }
+            }
+            p.preload_if_due();
+        }
+
+        assert!(handed_off, "first track never ended");
+        let ps = p.playing_song.as_ref().expect("second track playing");
+        assert_eq!(ps.song_id, second.id);
+        assert!(p.preloaded.is_none(), "preload was consumed");
+        std::thread::sleep(Duration::from_millis(600));
+        let pos = p.elapsed();
+        eprintln!("second track position 600ms after handoff: {pos:?}");
+        assert!(pos > Duration::from_millis(300) && pos < Duration::from_secs(2));
+        assert!(p.is_playing());
+
+        p.stop();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
 }

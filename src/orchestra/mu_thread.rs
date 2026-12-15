@@ -120,15 +120,18 @@ impl Mu {
                 while let Ok(cmd) = self.rx.recv() {
                     match cmd {
                         MuCommand::SetMusicDirs(dirs) => {
-                            let mut new_config = config.clone();
+                            // Reload first: other settings may have been
+                            // edited since startup; only the folders change.
+                            let on_disk = Config::load();
+                            let mut new_config = on_disk.clone();
                             new_config.music_dirs.clear();
                             for dir in dirs {
                                 new_config.add_music_dir(dir);
                             }
-                            if new_config != config {
-                                config = new_config;
-                                save_config(&config);
+                            if new_config != on_disk {
+                                save_config(&new_config);
                             }
+                            config = new_config;
                             reindex(&mut orchestra, &config);
                         }
                         MuCommand::Reindex => reindex(&mut orchestra, &config),

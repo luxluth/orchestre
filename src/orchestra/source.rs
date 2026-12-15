@@ -1,16 +1,16 @@
+//! Audio output, per-track playback pipeline, and the visualizer data
+//! (`CachedSoundShape`) kept for the future player view.
+
 use std::fs::File;
 use std::path::Path;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use std::time::Instant;
 
 use mtk::bytemuck;
 use rodio::Source;
-use rodio::source::SeekError;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::formats::TrackType;
@@ -18,8 +18,11 @@ use symphonia::core::formats::probe::Hint;
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
+#[allow(dead_code)] // for the future player view
 pub const POINTS_PER_FRAME: usize = 1024;
+#[allow(dead_code)] // for the future player view
 pub const NUM_TRAIL_FRAMES: usize = 5;
+#[allow(dead_code)] // for the future player view
 pub const TARGET_FPS: u32 = 60;
 
 #[repr(C)]
@@ -38,11 +41,13 @@ pub struct SoundBlobUniforms {
     pub secondary_color: [f32; 4],
 }
 
+#[allow(dead_code)] // for the future player view
 #[derive(Clone, Debug)]
 pub struct VisualFrame {
     pub displacements: [f32; POINTS_PER_FRAME],
 }
 
+#[allow(dead_code)] // for the future player view
 #[derive(Clone, Debug)]
 pub struct CachedSoundShape {
     pub sample_rate: u32,
@@ -50,6 +55,7 @@ pub struct CachedSoundShape {
     pub frames: Vec<VisualFrame>,
 }
 
+#[allow(dead_code)] // for the future player view
 impl CachedSoundShape {
     pub fn from_audio_file<P: AsRef<Path>>(path: P) -> Result<Self, Box<dyn std::error::Error>> {
         let src = File::open(path)?;
@@ -170,232 +176,54 @@ impl CachedSoundShape {
     }
 }
 
-pub struct AudioSource {
-    pub song_path: PathBuf,
-    pub song_duration: Duration,
-    elapsed_micros: Arc<AtomicU64>,
-    agc_enabled: Arc<AtomicBool>,
-    playback_start: Option<Instant>,
-    cached_shape: Option<Arc<CachedSoundShape>>,
-    player: Option<Arc<rodio::Player>>,
-    sink: Option<Arc<rodio::stream::MixerDeviceSink>>,
-
-    sample_rate: Option<u32>,
-    channels: Option<u16>,
+/// Playback speed applied to everything. With `tuning_432`, 432/440 retunes
+/// A4 = 440 Hz to 432 Hz (about 1.8% slower and lower).
+pub fn playback_speed(tuning_432: bool) -> f32 {
+    if tuning_432 { 432.0 / 440.0 } else { 1.0 }
 }
 
-impl AudioSource {
-    pub fn new(
-        song_path: PathBuf,
-        song_duration: Duration,
-        agc_enabled: bool,
-        progress_ref: Arc<AtomicU64>,
-    ) -> Self {
-        AudioSource {
-            song_path,
-            song_duration,
-            elapsed_micros: progress_ref,
-            agc_enabled: Arc::new(AtomicBool::new(agc_enabled)),
-            playback_start: None,
-            cached_shape: None,
-            player: None,
-            sink: None,
+/// The audio device and the player feeding it, opened once and shared by
+/// every track so consecutive tracks can play back to back.
+pub struct Output {
+    // Keeps the device open; dropping it stops all sound.
+    _sink: rodio::stream::MixerDeviceSink,
+    pub player: rodio::Player,
+}
 
-            sample_rate: None,
-            channels: None,
-        }
+impl Output {
+    pub fn open(speed: f32) -> Result<Self, rodio::DeviceSinkError> {
+        let mut sink = rodio::DeviceSinkBuilder::open_default_sink()?;
+        sink.log_on_drop(false);
+        let player = rodio::Player::connect_new(sink.mixer());
+        player.set_speed(speed);
+        Ok(Self {
+            _sink: sink,
+            player,
+        })
     }
+}
 
-    pub fn sync(&mut self) -> bool {
-        match CachedSoundShape::from_audio_file(&self.song_path) {
-            Ok(shape) => {
-                self.sample_rate = Some(shape.sample_rate);
-                self.cached_shape = Some(Arc::new(shape));
-            }
-            Err(e) => eprintln!("Failed to parse audio file: {e}"),
-        }
+/// Builds the playable source for one track: decoding is lazy, so this is
+/// cheap and nothing is decoded ahead of playback.
+///
+/// While the track plays, its position (in the track's own time, before the
+/// speed change) is written to `position` in microseconds.
+pub fn track_source(
+    path: &Path,
+    agc_enabled: Arc<AtomicBool>,
+    position: Arc<AtomicU64>,
+) -> Result<impl Source + Send + 'static, Box<dyn std::error::Error>> {
+    let decoder = rodio::Decoder::try_from(File::open(path)?)?;
 
-        let Ok(sink_handle) = rodio::DeviceSinkBuilder::open_default_sink() else {
-            return false;
-        };
-        let Ok(file) = File::open(&self.song_path) else {
-            return false;
-        };
-        let Ok(decoder) = rodio::Decoder::try_from(file) else {
-            return false;
-        };
-
-        self.sample_rate = Some(decoder.sample_rate().into());
-        self.channels = Some(decoder.channels().into());
-
-        let agc_enabled_clone = self.agc_enabled.clone();
-        let playback_pos = Arc::clone(&self.elapsed_micros);
-
-        let agc_source = decoder.automatic_gain_control(Default::default());
-
-        let controlled = agc_source.periodic_access(Duration::from_millis(5), move |agc_source| {
-            agc_source.set_enabled(agc_enabled_clone.load(Ordering::Relaxed));
+    let source = decoder
+        .automatic_gain_control(Default::default())
+        .periodic_access(Duration::from_millis(5), move |agc| {
+            agc.set_enabled(agc_enabled.load(Ordering::Relaxed));
+        })
+        .track_position()
+        .periodic_access(Duration::from_millis(1), move |source| {
+            position.store(source.get_pos().as_micros() as u64, Ordering::Relaxed);
         });
 
-        let final_source =
-            controlled
-                .track_position()
-                .periodic_access(Duration::from_millis(1), move |source| {
-                    let micros = source.get_pos().as_micros() as u64;
-                    playback_pos.store(micros, Ordering::Relaxed);
-                });
-
-        let player = rodio::Player::connect_new(sink_handle.mixer());
-        player.append(final_source);
-        player.set_speed(432.0 / 440.0);
-
-        self.player = Some(Arc::new(player));
-        self.sink = Some(Arc::new(sink_handle));
-
-        return true;
-    }
-
-    // pub fn fade_in(&self, duration: Duration) {
-    //     if let Some(player) = self.player.as_ref() {
-    //         player.
-    //     };
-    // }
-
-    pub fn elapsed(&self) -> Duration {
-        Duration::from_micros(self.elapsed_micros.load(Ordering::Relaxed))
-    }
-
-    pub fn current_visual_frame(&self) -> Option<VisualFrame> {
-        self.cached_shape
-            .as_ref()
-            .and_then(|shape| shape.get_interpolated_frame_at_time(self.elapsed().as_secs_f32()))
-    }
-
-    pub fn play(&self) {
-        if let Some(player) = self.player.as_ref() {
-            player.play();
-        };
-    }
-
-    pub fn pause(&self) {
-        if let Some(player) = self.player.as_ref() {
-            player.pause();
-        };
-    }
-
-    pub fn toggle_play_pause(&self) {
-        if let Some(player) = self.player.as_ref() {
-            if player.is_paused() {
-                self.play();
-            } else {
-                self.pause();
-            }
-        }
-    }
-
-    pub fn stop(&mut self) {
-        if let Some(player) = self.player.as_ref() {
-            self.pause();
-            let _ = player.try_seek(Duration::from_secs(0));
-        }
-
-        self.elapsed_micros.store(0, Ordering::Relaxed);
-    }
-
-    pub fn is_playing(&self) -> bool {
-        let Some(player) = self.player.as_ref() else {
-            return false;
-        };
-
-        !player.is_paused()
-    }
-
-    pub fn is_paused(&self) -> bool {
-        let Some(player) = self.player.as_ref() else {
-            return false;
-        };
-
-        player.is_paused()
-    }
-
-    pub fn has_ended(&self) -> bool {
-        let Some(player) = self.player.as_ref() else {
-            return true;
-        };
-
-        player.empty()
-    }
-
-    pub fn seek(&self, position: Duration) -> Result<(), SeekError> {
-        let Some(player) = self.player.as_ref() else {
-            return Ok(());
-        };
-
-        player.try_seek(position)?;
-        self.elapsed_micros
-            .store(position.as_micros() as u64, Ordering::Relaxed);
-
-        Ok(())
-    }
-
-    pub fn seek_relative(&self, offset: Duration, forward: bool) -> Result<(), SeekError> {
-        let current = self.elapsed();
-        let target = if forward {
-            current.saturating_add(offset)
-        } else {
-            current.saturating_sub(offset)
-        };
-        self.seek(target)
-    }
-
-    pub fn duration(&self) -> Duration {
-        self.song_duration
-    }
-
-    pub fn progress(&self) -> f32 {
-        self.elapsed().as_secs_f32() / self.duration().as_secs_f32()
-    }
-
-    pub fn set_volume(&self, volume: f32) {
-        if let Some(player) = self.player.as_ref() {
-            player.set_volume(volume);
-        };
-    }
-
-    pub fn volume(&self) -> f32 {
-        if let Some(player) = self.player.as_ref() {
-            return player.volume();
-        };
-
-        return 0.0;
-    }
-
-    pub fn set_agc_enabled(&self, enabled: bool) {
-        self.agc_enabled.store(enabled, Ordering::Relaxed);
-    }
-
-    pub fn is_agc_enabled(&self) -> bool {
-        self.agc_enabled.load(Ordering::Relaxed)
-    }
-
-    pub fn sample_rate(&self) -> Option<u32> {
-        self.sample_rate
-    }
-
-    pub fn channels(&self) -> Option<u16> {
-        self.channels
-    }
-
-    pub fn reset(&mut self) {
-        self.stop();
-        drop(self.player.take());
-        drop(self.sink.take());
-        self.agc_enabled.store(true, Ordering::Relaxed);
-    }
-}
-
-impl Drop for AudioSource {
-    fn drop(&mut self) {
-        self.reset();
-    }
+    Ok(source)
 }
