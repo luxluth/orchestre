@@ -929,6 +929,7 @@ mod tests {
     #[test]
     #[ignore]
     fn gapless_handoff() {
+        let _env = crate::orchestra::indexer::cache_env_lock();
         let cache = std::env::temp_dir().join(format!("orchestre-audio-{}", std::process::id()));
         // SAFETY: set before anything reads the environment.
         unsafe { std::env::set_var("XDG_CACHE_HOME", &cache) };

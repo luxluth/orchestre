@@ -52,7 +52,7 @@ pub struct Orchestra {
     /// Built on first use from `collection`; never cached on disk.
     search_index: OnceLock<Di<IdKey>>,
 
-    __default_cover: Cover,
+    default_cover: Cover,
 }
 
 impl Orchestra {
@@ -60,7 +60,7 @@ impl Orchestra {
         Self {
             collection: MusicCollection::new(),
             search_index: OnceLock::new(),
-            __default_cover: Cover::new(Id::Unresolved, &lofty::picture::MimeType::Png),
+            default_cover: Cover::new(Id::Unresolved, &lofty::picture::MimeType::Png),
         }
     }
 
@@ -103,9 +103,9 @@ impl Orchestra {
         let mut orchestra = Orchestra {
             collection,
             search_index: OnceLock::new(),
-            __default_cover: self.__default_cover.clone(),
+            default_cover: self.default_cover.clone(),
         };
-        if orchestra.__default_cover.swatches.is_empty() {
+        if orchestra.default_cover.swatches.is_empty() {
             orchestra.save_or_load_default_cover();
         }
         orchestra
@@ -132,10 +132,7 @@ impl Orchestra {
     }
 
     pub fn get_cover(&self, id: &Id) -> Option<&Cover> {
-        self.collection
-            .covers
-            .get(id)
-            .or(Some(&self.__default_cover))
+        self.collection.covers.get(id).or(Some(&self.default_cover))
     }
 
     pub fn get_song(&self, id: &Id) -> Option<&Song> {
@@ -156,7 +153,7 @@ impl Orchestra {
         }
 
         cover.swatches = kmeans::extract_album_palette(&cover_path, 5).unwrap_or_default();
-        self.__default_cover = cover;
+        self.default_cover = cover;
     }
 }
 

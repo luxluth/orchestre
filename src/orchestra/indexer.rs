@@ -35,7 +35,7 @@ use lofty::{
     tag::{Accessor, ItemKey, Tag},
 };
 
-pub const UNKNOWN_ARTIST: &str = "@UNKOWN@";
+pub const UNKNOWN_ARTIST: &str = "@UNKNOWN@";
 
 /// Picture types to look for, in order of preference.
 const COVER_PREFERENCE: [PictureType; 4] = [
@@ -88,8 +88,21 @@ pub fn build_collection(
         meta
     });
 
+    let metas: Vec<TrackMeta> = metas.into_iter().flatten().collect();
+    let protected = protected_artist_names(&metas);
+
     let mut builder = Builder::new();
-    for meta in metas.into_iter().flatten() {
+    for mut meta in metas {
+        if !meta.artists_exact {
+            meta.artists = resolve_artists(&meta.artists, &protected);
+        }
+        // "A feat. B" as album artist: the album belongs to A.
+        if let Some(album_artist) = meta.album_artist.take() {
+            let main = resolve_artists(std::slice::from_ref(&album_artist), &protected)
+                .into_iter()
+                .next();
+            meta.album_artist = Some(main.unwrap_or(album_artist));
+        }
         builder.add_track(meta);
     }
     builder.finish(previous)
@@ -157,7 +170,13 @@ struct TrackMeta {
     created_at: u64,
 
     title: Option<String>,
+    /// Raw artist credits: one entry per tag value, split only on `;`/NUL.
+    /// Soft separators (`, `, `feat.`, …) are resolved once the whole
+    /// library is read (see [`resolve_artists`]).
     artists: Vec<String>,
+    /// Whether `artists` came from an explicit multi-artist tag (`ARTISTS`),
+    /// whose values are exact and must not be split further.
+    artists_exact: bool,
     album: Option<String>,
     album_artist: Option<String>,
     genres: Vec<String>,
@@ -217,14 +236,20 @@ fn read_track_meta_inner(path: &Path) -> Result<TrackMeta, lofty::error::FilePar
         (!s.is_empty()).then(|| s.to_string())
     };
 
-    let mut artists: Vec<String> = Vec::new();
-    for raw in tag.get_strings(ItemKey::TrackArtist) {
-        for name in split_artists(raw) {
-            if !artists.contains(&name) {
-                artists.push(name);
-            }
-        }
-    }
+    // A dedicated multi-artist tag (written by e.g. MusicBrainz Picard) is
+    // exact; otherwise fall back to the usual artist field.
+    let exact: Vec<String> = tag
+        .get_strings(ItemKey::TrackArtists)
+        .flat_map(split_hard)
+        .collect();
+    let artists_exact = !exact.is_empty();
+    let artists = if artists_exact {
+        exact
+    } else {
+        tag.get_strings(ItemKey::TrackArtist)
+            .flat_map(split_hard)
+            .collect()
+    };
 
     let mut genres: Vec<String> = Vec::new();
     for raw in tag.get_strings(ItemKey::Genre) {
@@ -237,7 +262,8 @@ fn read_track_meta_inner(path: &Path) -> Result<TrackMeta, lofty::error::FilePar
         created_at,
 
         title: tag.title().as_deref().and_then(non_empty),
-        artists,
+        artists: dedup(artists),
+        artists_exact,
         album: tag.album().as_deref().and_then(non_empty),
         album_artist: tag.get_string(ItemKey::AlbumArtist).and_then(non_empty),
         genres,
@@ -263,14 +289,148 @@ fn open_tagged(path: &Path) -> Result<lofty::file::TaggedFile, lofty::error::Fil
         .read()
 }
 
-/// Splits a multi-artist field. `/` wins over `;` when present, as before.
-fn split_artists(raw: &str) -> Vec<String> {
-    let sep = if raw.contains('/') { '/' } else { ';' };
-    raw.split([sep, '\0'])
+/// Artist names that contain a soft separator but are one artist.
+const KNOWN_ARTISTS: &[&str] = &[
+    "AC/DC",
+    "Tyler, The Creator",
+    "Earth, Wind & Fire",
+    "Crosby, Stills & Nash",
+    "Crosby, Stills, Nash & Young",
+    "Emerson, Lake & Palmer",
+    "Blood, Sweat & Tears",
+    "Peter, Paul and Mary",
+    "Now, Now",
+    "Me, Myself and I",
+    "Up, Bustle and Out",
+];
+
+/// Separators that always mean "several artists".
+fn split_hard(raw: &str) -> Vec<String> {
+    raw.split([';', '\0'])
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect()
+}
+
+/// Separators that mean "several artists", matched case-insensitively.
+/// The featuring ones always do; the others ([`AMBIGUOUS_SEPARATORS`]) also
+/// appear inside single names ("Tyler, The Creator", "AC/DC").
+const SOFT_SEPARATORS: &[&str] = &[
+    ", ",
+    " / ",
+    "/",
+    " feat. ",
+    " feat ",
+    " ft. ",
+    " ft ",
+    " featuring ",
+];
+const FEATURING_SEPARATORS: &[&str] = &[" feat. ", " feat ", " ft. ", " ft ", " featuring "];
+
+fn has_featuring(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    FEATURING_SEPARATORS.iter().any(|sep| lower.contains(sep))
+}
+
+fn dedup(names: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(names.len());
+    for name in names {
+        if !out.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+fn protection_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+/// Names that must not be split: every album artist in the library (album
+/// artist tags hold the main artist, so "Tyler, The Creator" shows up there
+/// whole) plus [`KNOWN_ARTISTS`]. Names with a "feat." are never one artist,
+/// even as an album artist (singles often have one).
+fn protected_artist_names(metas: &[TrackMeta]) -> HashSet<String> {
+    metas
+        .iter()
+        .filter_map(|m| m.album_artist.as_deref())
+        .filter(|name| !has_featuring(name))
+        .chain(KNOWN_ARTISTS.iter().copied())
+        .map(protection_key)
+        .collect()
+}
+
+/// Cuts `raw` at every soft separator: the parts, and the separator text
+/// found between consecutive parts.
+fn split_soft(raw: &str) -> (Vec<&str>, Vec<&str>) {
+    let lower = raw.to_lowercase();
+    // Byte offsets match only if lowercasing kept the length; otherwise
+    // (rare non-ASCII cases) do not split at all.
+    if lower.len() != raw.len() {
+        return (vec![raw], vec![]);
+    }
+
+    let (mut parts, mut seps) = (Vec::new(), Vec::new());
+    let mut start = 0;
+    let mut i = 0;
+    while i < raw.len() {
+        if !raw.is_char_boundary(i) {
+            i += 1;
+            continue;
+        }
+        let hit = SOFT_SEPARATORS
+            .iter()
+            .find(|sep| lower[i..].starts_with(*sep));
+        match hit {
+            Some(sep) => {
+                parts.push(&raw[start..i]);
+                seps.push(&raw[i..i + sep.len()]);
+                i += sep.len();
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+    parts.push(&raw[start..]);
+    (parts, seps)
+}
+
+/// Turns raw artist credits into artist names, splitting on soft
+/// separators except inside protected names. The longest run of parts that
+/// forms a protected name wins: "Tyler, The Creator, Lola Young" gives
+/// "Tyler, The Creator" and "Lola Young".
+fn resolve_artists(raw: &[String], protected: &HashSet<String>) -> Vec<String> {
+    let mut names = Vec::new();
+    for credit in raw {
+        let (parts, seps) = split_soft(credit);
+        let mut i = 0;
+        while i < parts.len() {
+            let mut end = i + 1;
+            for j in (i + 2..=parts.len()).rev() {
+                let mut joined = String::from(parts[i]);
+                for k in i + 1..j {
+                    joined.push_str(seps[k - 1]);
+                    joined.push_str(parts[k]);
+                }
+                if protected.contains(&protection_key(&joined)) {
+                    end = j;
+                    break;
+                }
+            }
+            let mut name = String::from(parts[i]);
+            for k in i + 1..end {
+                name.push_str(seps[k - 1]);
+                name.push_str(parts[k]);
+            }
+            let name = name.trim();
+            if !name.is_empty() {
+                names.push(name.to_string());
+            }
+            i = end;
+        }
+    }
+    dedup(names)
 }
 
 /// Splits a genre field on the usual separators. Spaces are kept, so
@@ -335,7 +495,7 @@ impl Builder {
         song.artists = artists;
         song.track = meta.track.unwrap_or(0);
         song.disc = meta.disc.unwrap_or(1);
-        song.embeded_lyrics = meta.lyrics.clone();
+        song.embedded_lyrics = meta.lyrics.clone();
         song.duration = meta.duration;
         song.bitrate = meta.bitrate;
         song.encoder = meta.encoder.clone().unwrap_or_default();
@@ -559,6 +719,14 @@ fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
         .collect()
 }
 
+/// Serializes tests that point `XDG_CACHE_HOME` at a temp dir: the cover
+/// store lives there, and parallel runs would prune each other's covers.
+#[cfg(test)]
+pub(crate) fn cache_env_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,11 +748,75 @@ mod tests {
         assert_eq!(g, ["Hip Hop", "Jazz", "Soul"]);
     }
 
+    fn resolve(raw: &str, album_artists: &[&str]) -> Vec<String> {
+        let protected: HashSet<String> = album_artists
+            .iter()
+            .copied()
+            .filter(|name| !has_featuring(name))
+            .chain(KNOWN_ARTISTS.iter().copied())
+            .map(protection_key)
+            .collect();
+        resolve_artists(&split_hard(raw), &protected)
+    }
+
     #[test]
     fn artist_splitting() {
-        assert_eq!(split_artists("A / B"), ["A", "B"]);
-        assert_eq!(split_artists("A; B;"), ["A", "B"]);
-        assert_eq!(split_artists("Solo"), ["Solo"]);
+        assert_eq!(resolve("A / B", &[]), ["A", "B"]);
+        assert_eq!(resolve("A; B;", &[]), ["A", "B"]);
+        assert_eq!(resolve("Solo", &[]), ["Solo"]);
+        assert_eq!(
+            resolve("Kanye West, Ant Clemons", &["Kanye West"]),
+            ["Kanye West", "Ant Clemons"]
+        );
+        assert_eq!(
+            resolve("Crush feat. Dynamicduo", &[]),
+            ["Crush", "Dynamicduo"]
+        );
+        assert_eq!(resolve("Cumulus. feat. Ruoma", &[]), ["Cumulus.", "Ruoma"]);
+        assert_eq!(resolve("A FT. B", &[]), ["A", "B"]);
+        assert_eq!(resolve("A, B, a", &[]), ["A", "B"], "deduplicated");
+    }
+
+    #[test]
+    fn artist_names_with_separators_are_kept() {
+        assert_eq!(resolve("Tyler, The Creator", &[]), ["Tyler, The Creator"]);
+        assert_eq!(
+            resolve("Tyler, The Creator, Lola Young", &[]),
+            ["Tyler, The Creator", "Lola Young"]
+        );
+        assert_eq!(resolve("AC/DC", &[]), ["AC/DC"]);
+        assert_eq!(
+            resolve("Earth, Wind & Fire feat. X", &[]),
+            ["Earth, Wind & Fire", "X"]
+        );
+        for band in [
+            "Kool & The Gang",
+            "She & Him",
+            "The Mamas & The Papas",
+            "Lil Nas X",
+        ] {
+            assert_eq!(resolve(band, &[]), [band]);
+        }
+        assert_eq!(resolve("Røyksopp, Robyn", &[]), ["Røyksopp", "Robyn"]);
+        assert_eq!(
+            resolve("米津玄師 feat. 菅田将暉", &[]),
+            ["米津玄師", "菅田将暉"]
+        );
+        assert_eq!(
+            resolve("İzel, B", &[]),
+            ["İzel, B"],
+            "lowercasing changes the length: no split"
+        );
+        // "feat." is never part of a name, even when it is an album artist.
+        assert_eq!(
+            resolve("Cumulus. feat. Ruoma", &["Cumulus. feat. Ruoma"]).len(),
+            2
+        );
+        // Learned from the library: an album artist is one artist.
+        assert_eq!(
+            resolve("Hall, Oates, Guest", &["Hall, Oates"]),
+            ["Hall, Oates", "Guest"]
+        );
     }
 
     /// Indexes a real music folder twice and checks the second run is
@@ -595,6 +827,7 @@ mod tests {
     #[test]
     #[ignore]
     fn reindex_is_idempotent() {
+        let _env = cache_env_lock();
         let _ = env_logger::builder().is_test(true).try_init();
         let cache = std::env::temp_dir().join(format!("orchestre-test-{}", std::process::id()));
         // SAFETY: set before any other thread of this test reads the env.
