@@ -149,6 +149,16 @@ fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
     None
 }
 
+/// Replaces the playback queue with `ids` and starts playback.
+fn play_queue(mp_sx: &Sender<GlobalPlayerCmd>, ids: Vec<Id>) {
+    if ids.is_empty() {
+        return;
+    }
+    let _ = mp_sx.send(GlobalPlayerCmd::ClearQueue);
+    let _ = mp_sx.send(GlobalPlayerCmd::EnqueueMany(ids));
+    let _ = mp_sx.send(GlobalPlayerCmd::Play);
+}
+
 fn apply(state: &mut Supervisor, msg: AppMsg) {
     match msg {
         AppMsg::Orchestra(omsg) => match omsg {
@@ -298,9 +308,7 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 state.library.list_run_offset = offset;
             }
             LibraryMsg::Play(id) => {
-                let _ = state.mp_sx.send(GlobalPlayerCmd::ClearQueue);
-                let _ = state.mp_sx.send(GlobalPlayerCmd::Enqueue(id));
-                let _ = state.mp_sx.send(GlobalPlayerCmd::Play);
+                play_queue(&state.mp_sx, vec![id]);
             }
         },
 
@@ -318,6 +326,30 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
             }
             AlbumMsg::HoverSongQuit => {
                 state.album_page.hovered_song_id = None;
+            }
+            AlbumMsg::PlaySong(id) => {
+                let ids = state
+                    .orchestra
+                    .as_ref()
+                    .and_then(|orch| orch.get_album(&state.album_page.album_id).map(|a| (orch, a)))
+                    .map(|(orch, album)| {
+                        let songs = pages::album::sorted_songs(album, orch);
+                        let start = songs.iter().position(|s| s.id == id).unwrap_or(0);
+                        songs[start..].iter().map(|s| s.id).collect::<Vec<_>>()
+                    })
+                    .unwrap_or_else(|| vec![id]);
+                play_queue(&state.mp_sx, ids);
+            }
+            AlbumMsg::PlayAlbum => {
+                if let Some(orch) = &state.orchestra
+                    && let Some(album) = orch.get_album(&state.album_page.album_id)
+                {
+                    let ids = pages::album::sorted_songs(album, orch)
+                        .into_iter()
+                        .map(|s| s.id)
+                        .collect();
+                    play_queue(&state.mp_sx, ids);
+                }
             }
         },
         AppMsg::Player(player_msg) => match player_msg {

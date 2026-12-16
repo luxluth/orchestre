@@ -34,6 +34,8 @@ pub enum AlbumMsg {
     ClickArtist(Id, SpanGeometry),
     HoverSong(Id),
     HoverSongQuit,
+    PlaySong(Id),
+    PlayAlbum,
 }
 
 #[derive(Lens, Clone, Debug, Default)]
@@ -98,7 +100,13 @@ pub fn song_pill(
                 .fill(main_fg)
                 .stroke_width(0.)
                 .fit(ObjectFit::Contain)
-                .style(Style::new().width(Size::Fixed(18)).height(Size::Fixed(18))),
+                .style(
+                    Style::new()
+                        .width(Size::Fixed(18))
+                        .height(Size::Fixed(18))
+                        .on_active(|s| s.scale(0.96)),
+                )
+                .on_event(EventKind::Click, move |_| Some(AlbumMsg::PlaySong(id))),
         ),
         (!is_hovered).then_some(
             text(&format!("{}", index + 1)).style(
@@ -193,13 +201,8 @@ pub fn song_pill(
     )
 }
 
-fn songs_section(
-    state: &AlbumState,
-    orchestra: &Arc<Orchestra>,
-    album: &Album,
-    theme: Theme,
-    (main_fg, main_bg): (Color, Color),
-) -> impl View<AlbumState, Message = AlbumMsg> + use<> {
+/// Returns the album's songs in disc/track order.
+pub fn sorted_songs<'a>(album: &Album, orchestra: &'a Orchestra) -> Vec<&'a Song> {
     let mut songs: Vec<_> = album
         .songs
         .iter()
@@ -207,18 +210,29 @@ fn songs_section(
         .collect();
 
     songs.sort_by_key(|s| (s.disc, s.track));
+    songs
+}
+
+fn songs_section(
+    state: &AlbumState,
+    orchestra: &Arc<Orchestra>,
+    album: &Album,
+    theme: Theme,
+    (main_fg, main_bg): (Color, Color),
+) -> impl View<AlbumState, Message = AlbumMsg> + use<> {
+    let songs = sorted_songs(album, orchestra);
 
     let songs: Vec<_> = songs
         .iter()
         .enumerate()
-        .filter_map(|(index, song)| {
-            Some(song_pill(
+        .map(|(index, song)| {
+            song_pill(
                 song,
                 state.hovered_song_id,
                 orchestra,
                 (main_fg, main_bg),
                 index,
-            ))
+            )
         })
         .collect();
 
@@ -356,29 +370,65 @@ pub fn render(
                             .corner_radius(8.),
                     ),
                     column((
-                        text(&artist.name).style(
-                            Style::new()
-                                .set_text_style(
+                        column((
+                            text(&artist.name).style(
+                                Style::new()
+                                    .set_text_style(
+                                        TextStyle::new()
+                                            .font_size(14.)
+                                            .color(main_fg)
+                                            .italic()
+                                            .font_family(InterVariable.name()),
+                                    )
+                                    .on_hover(|s| s.update_text_style(|s| s.underline = true)),
+                            ),
+                            text(&release_date).style(
+                                Style::new().set_text_style(
                                     TextStyle::new()
                                         .font_size(14.)
-                                        .color(main_fg)
-                                        .italic()
-                                        .font_family(InterVariable.name()),
-                                )
-                                .on_hover(|s| s.update_text_style(|s| s.underline = true)),
-                        ),
-                        text(&release_date).style(
-                            Style::new().set_text_style(
-                                TextStyle::new()
-                                    .font_size(14.)
-                                    .color(main_fg.with_alpha(150))
-                                    .font_family(Iosevka.name()),
+                                        .color(main_fg.with_alpha(150))
+                                        .font_family(Iosevka.name()),
+                                ),
                             ),
-                        ),
-                        (!genres.is_empty())
-                            .then_some(row(genres).style(Style::new().gap(5.).wrap())),
+                            (!genres.is_empty())
+                                .then_some(row(genres).style(Style::new().gap(5.).wrap())),
+                        ))
+                        .style(Style::new().gap(5.)),
+                        row((
+                            svg(SvgData::from_str(icons::PLAY).unwrap())
+                                .color(main_bg)
+                                .fill(main_bg)
+                                .stroke_width(0.)
+                                .fit(ObjectFit::Contain)
+                                .style(Style::new().width(Size::Fixed(14)).height(Size::Fixed(14))),
+                            text("Play").style(
+                                Style::new().set_text_style(
+                                    TextStyle::new()
+                                        .font_size(14.)
+                                        .font_weight(FontWeight::BOLD)
+                                        .font_family(InterVariable.name())
+                                        .color(main_bg),
+                                ),
+                            ),
+                        ))
+                        .style(
+                            Style::new()
+                                .padding(Edges::symmetric(16., 8.))
+                                .gap(8.)
+                                .align_items(AlignItems::Center)
+                                .bg_color(main_fg)
+                                .corner_radius(999.)
+                                .on_hover(|s| s.opacity(0.9))
+                                .on_active(|s| s.scale(0.96)),
+                        )
+                        .on_event(EventKind::Click, |_| Some(AlbumMsg::PlayAlbum)),
                     ))
-                    .style(Style::new().gap(5.)),
+                    .style(
+                        Style::new()
+                            .height(Size::Fill)
+                            .gap(10.)
+                            .justify_content(JustifyContent::SpaceBetween),
+                    ),
                 ))
                 .style(Style::new().gap(15.).padding(Edges::symmetric(30., 10.))),
                 songs_section(state, orchestra, album, theme, (main_fg, main_bg)),

@@ -672,7 +672,7 @@ fn hovered_song_card(
                             .on_active(|s| s.scale(0.96))
                             .transition(TransitionProperty::BorderColor, 200., Curve::ease_in_out())
                             .transition(TransitionProperty::Border, 200., Curve::ease_in_out())
-                            .transition(TransitionProperty::Scale, 100., Curve::ease_in_out()),
+                            .transition(TransitionProperty::Transform, 100., Curve::ease_in_out()),
                     )
                     .on_event(EventKind::Click, move |_| {
                         Some(LibraryMsg::ClickAlbum(album_id))
