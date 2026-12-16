@@ -2557,12 +2557,15 @@ dependencies = [
 [[package]]
 name = "mtk-layout"
 version = "0.1.0-beta.4"
-source = "git+https://github.com/luxluth/mtk.git?branch=master#7a45372ccebc96250963903ec0da9192229c631c"
+source = "git+https://github.com/luxluth/mtk.git?branch=master#bec38f141421301be9e125c28300fdc0376efc06"
+dependencies = [
+ "taffy",
+]
 
 [[package]]
 name = "mtk-macro"
 version = "0.1.0-beta.4"
-source = "git+https://github.com/luxluth/mtk.git?branch=master#7a45372ccebc96250963903ec0da9192229c631c"
+source = "git+https://github.com/luxluth/mtk.git?branch=master#bec38f141421301be9e125c28300fdc0376efc06"
 dependencies = [
  "quote",
  "syn 3.0.10",
@@ -2571,11 +2574,12 @@ dependencies = [
 [[package]]
 name = "mtk-rs"
 version = "0.1.0-beta.4"
-source = "git+https://github.com/luxluth/mtk.git?branch=master#7a45372ccebc96250963903ec0da9192229c631c"
+source = "git+https://github.com/luxluth/mtk.git?branch=master#bec38f141421301be9e125c28300fdc0376efc06"
 dependencies = [
  "accesskit",
  "bytemuck",
  "crossterm",
+ "foldhash",
  "hashbrown 0.17.2",
  "mtk-layout",
  "mtk-macro",
@@ -5085,6 +5089,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "taffy"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0540afe6467b1fe9ac55f748212d517f3ae349e77c00aaafb3e57095576c2c8b"
+dependencies = [
+ "serde",
+ "slotmap",
+ "smallvec",
 ]
 
 [[package]]

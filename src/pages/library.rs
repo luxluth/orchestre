@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use mtk::{
-    AlignItems, Color, Edges, FlexDirection, FlexWrap, GridTrack, JustifyContent, Lens, Motion, ObjectFit, Overflow,
+    AlignItems, Color, Edges, FlexDirection, FlexWrap, GridTrack, JustifyContent, Lens, ObjectFit, Overflow,
     ScrollOffset, ScrollbarStyle, Size, Style, SvgData, TextSpan, TextStyle, TransitionProperty,
     VerticalAlignment,
     animation::{Curve, Keyframes, Repeat},
@@ -806,8 +806,7 @@ pub fn albums_list(
     .style(
         Style::new()
             .width(Size::Percent(1.0))
-            .height(Size::Fill)
-            .flex_grow(1.),
+            .height(Size::Fill),
     )
     .scroll_offset(ScrollOffset::Percent(state.list_run_offset))
     .on_scroll(|_, s| Some(LibraryMsg::SetListRunOffset(s.scroll_pct())))
@@ -932,8 +931,7 @@ pub fn songs_list(
     .style(
         Style::new()
             .width(Size::Percent(1.0))
-            .height(Size::Fill)
-            .flex_grow(1.),
+            .height(Size::Fill),
     )
     .scroll_offset(ScrollOffset::Percent(state.list_run_offset))
     .on_scroll(|_, s| Some(LibraryMsg::SetListRunOffset(s.scroll_pct())))

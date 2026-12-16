@@ -9,7 +9,9 @@ mod orchestra;
 mod pages;
 
 use mtk::{
-    Lens, Motion, PageTransition, command::Command, switch,
+    Lens, Motion, PageTransition,
+    command::Command,
+    switch,
     ui::{View, ViewAdaptExt, router},
     windowing::{Window, WindowAttributes},
 };

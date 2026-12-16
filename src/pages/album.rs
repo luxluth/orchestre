@@ -353,7 +353,6 @@ pub fn render(
                                     .blur(28.)
                                     .spread(-4.),
                             )
-                            .box_shadow(BoxShadow::sm())
                             .corner_radius(8.),
                     ),
                     column((
