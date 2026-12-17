@@ -7,12 +7,13 @@ mod fonts;
 mod icons;
 mod orchestra;
 mod pages;
+mod widgets;
 
 use mtk::{
-    Lens, Motion, PageTransition,
+    Lens, Motion, PageTransition, Size, Style, ViewStyleExt,
     command::Command,
     switch,
-    ui::{View, ViewAdaptExt, router},
+    ui::{View, ViewAdaptExt, router, widgets::container},
     windowing::{Window, WindowAttributes},
 };
 
@@ -29,6 +30,7 @@ use crate::{
         album::{AlbumMsg, AlbumState},
         landing::{LandingMsg, LandingState},
         library::{FilterTag, LibraryMsg, LibraryState, Order, SortMetric},
+        player::{PlayerState, PlayerUiMsg},
     },
 };
 
@@ -39,6 +41,7 @@ pub enum AppMsg {
     Library(LibraryMsg),
     AlbumPage(AlbumMsg),
     Player(PlayerMsg),
+    PlayerUi(PlayerUiMsg),
 }
 
 impl From<OrchestraMsg> for AppMsg {
@@ -70,6 +73,7 @@ pub struct Supervisor {
     pub landing: LandingState,
     pub library: LibraryState,
     pub album_page: AlbumState,
+    pub player: PlayerState,
     pub theme: Theme,
     pub orchestra: Option<Arc<Orchestra>>,
 }
@@ -143,6 +147,16 @@ fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
         return Some(Command::perform_async(
             async { std::thread::sleep(HOVER_DELAY) },
             move |()| AppMsg::Library(LibraryMsg::SettleAlbumHover(id)),
+        ));
+    }
+    if let AppMsg::PlayerUi(PlayerUiMsg::Collapse) = msg {
+        if !state.player.expanded || state.player.closing {
+            return None;
+        }
+        state.player.closing = true;
+        return Some(Command::perform_async(
+            async { std::thread::sleep(pages::player::CLOSE_FADE) },
+            |()| AppMsg::PlayerUi(PlayerUiMsg::Collapsed),
         ));
     }
     apply(state, msg);
@@ -331,7 +345,10 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 let ids = state
                     .orchestra
                     .as_ref()
-                    .and_then(|orch| orch.get_album(&state.album_page.album_id).map(|a| (orch, a)))
+                    .and_then(|orch| {
+                        orch.get_album(&state.album_page.album_id)
+                            .map(|a| (orch, a))
+                    })
                     .map(|(orch, album)| {
                         let songs = pages::album::sorted_songs(album, orch);
                         let start = songs.iter().position(|s| s.id == id).unwrap_or(0);
@@ -355,12 +372,78 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
         AppMsg::Player(player_msg) => match player_msg {
             PlayerMsg::Tick(duration) => {
                 state.progress = duration;
+                state.player.elapsed = duration;
+            }
+            PlayerMsg::State(snapshot) => {
+                state.progress = snapshot.elapsed;
+                state.player.elapsed = snapshot.elapsed;
+                if snapshot.song_id.is_none() {
+                    state.player.expanded = false;
+                    state.player.closing = false;
+                }
+                state.player.snapshot = Some(snapshot);
             }
         },
+        AppMsg::PlayerUi(msg) => {
+            let send = |cmd| {
+                let _ = state.mp_sx.send(cmd);
+            };
+            match msg {
+                PlayerUiMsg::Expand => {
+                    state.player.expanded = true;
+                    // The pointer is on the full view now; the pill comes
+                    // back closed.
+                    state.player.mini_hover = false;
+                    state.player.closing = false;
+                }
+                // Starts the fade in `update`; `Collapsed` ends it.
+                PlayerUiMsg::Collapse => {}
+                PlayerUiMsg::Collapsed => {
+                    state.player.expanded = false;
+                    state.player.closing = false;
+                }
+                PlayerUiMsg::TogglePlay => send(GlobalPlayerCmd::TogglePlayPause),
+                PlayerUiMsg::Next => send(GlobalPlayerCmd::Next),
+                PlayerUiMsg::Previous => send(GlobalPlayerCmd::Previous),
+                PlayerUiMsg::Scrub(secs) => {
+                    state.player.scrub = Some(Duration::from_secs_f32(secs.max(0.0)));
+                }
+                PlayerUiMsg::Seek(secs) => {
+                    let position = Duration::from_secs_f32(secs.max(0.0));
+                    send(GlobalPlayerCmd::Seek(position));
+                    // Move the timeline now rather than on the next tick.
+                    state.player.elapsed = position;
+                    state.player.scrub = None;
+                }
+                PlayerUiMsg::Resized(width, height) => state.player.size = (width, height),
+                PlayerUiMsg::MiniHover(hovered) => state.player.mini_hover = hovered,
+                PlayerUiMsg::SetVolume(volume) => {
+                    send(GlobalPlayerCmd::SetVolume(volume));
+                    if let Some(snapshot) = state.player.snapshot.as_mut() {
+                        snapshot.volume = volume;
+                    }
+                }
+            }
+        }
     }
 }
 
 fn app(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> {
+    // The player layer is stacked above the pages; it lets the pointer
+    // through except over the player itself.
+    let player = state.orchestra.as_ref().map(|orch| {
+        pages::player::render(&state.player, orch, state.theme)
+            .adapt(Supervisor::player, AppMsg::PlayerUi)
+    });
+
+    container((pages(state), player)).style(
+        Style::new()
+            .width(Size::Percent(1.))
+            .height(Size::Percent(1.)),
+    )
+}
+
+fn pages(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> {
     router(state.current_page, render_page(state)).transition_spec(|from, to| match from {
         Page::Landing => PageTransition::fade().duration_ms(220.0),
         Page::Library => match to {
@@ -409,6 +492,7 @@ fn main() {
         landing: LandingState::default(),
         library: LibraryState::default(),
         album_page: AlbumState::default(),
+        player: PlayerState::default(),
         theme: Theme::Light,
         orchestra: None,
     };

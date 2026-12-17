@@ -7,6 +7,7 @@ use crate::{fonts::Font::InterVariable, orchestra::track::Id};
 pub mod album;
 pub mod landing;
 pub mod library;
+pub mod player;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ArtistLink {
@@ -36,6 +37,9 @@ impl Theme {
     colored!(fg, clr!(white), clr!(black));
     colored!(border, clr!(0x222222FF), clr!(0xe8e8e8FF));
     colored!(border_accent, clr!(0x2a2a2aFF), clr!(0xf0f0f0FF));
+    // The played part of the song behind the mini player: opaque, since
+    // a translucent fg reads very differently on dark and light.
+    colored!(played_wash, clr!(0x262626FF), clr!(0xEDEDEDFF));
     colored!(
         error,
         hsl!(0, 58.6 / 100.0, 49.2 / 100.0),

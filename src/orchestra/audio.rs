@@ -86,6 +86,7 @@ pub struct MusicPlayer {
 
     pub loop_mode: LoopMode,
     pub is_shuffled: bool,
+    volume: f32,
 
     rx: mpsc::Receiver<GlobalPlayerCmd>,
     /// Lets end-of-track callbacks on the audio thread reach this thread.
@@ -104,12 +105,22 @@ pub enum QueueKind {
     Override,
 }
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LoopMode {
     #[default]
     Off,
     Track,
     Queue,
+}
+
+impl LoopMode {
+    pub fn cycle(self) -> Self {
+        match self {
+            LoopMode::Off => LoopMode::Track,
+            LoopMode::Track => LoopMode::Queue,
+            LoopMode::Queue => LoopMode::Off,
+        }
+    }
 }
 
 #[derive(Hash, PartialEq, Eq, Clone, Copy, Debug)]
@@ -126,7 +137,14 @@ pub enum GlobalPlayerCmd {
     EnqueueMany(Vec<Id>),
     ClearQueue,
     Play,
+    Pause,
+    TogglePlayPause,
     Next,
+    Previous,
+    Seek(Duration),
+    SetVolume(f32),
+    SetLoopMode(LoopMode),
+    SetShuffle(bool),
     /// Turns the 432 Hz retuning on or off, also for the playing track.
     SetTuning432(bool),
     /// Sent by the audio thread when the track with this token finished.
@@ -135,9 +153,21 @@ pub enum GlobalPlayerCmd {
     },
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayerSnapshot {
+    pub song_id: Option<Id>,
+    pub is_playing: bool,
+    pub is_paused: bool,
+    pub elapsed: Duration,
+    pub volume: f32,
+    pub is_shuffled: bool,
+    pub loop_mode: LoopMode,
+}
+
 #[derive(Clone)]
 pub enum PlayerMsg {
     Tick(Duration),
+    State(PlayerSnapshot),
 }
 
 impl MusicPlayer {
@@ -157,6 +187,7 @@ impl MusicPlayer {
 
                 loop_mode: LoopMode::default(),
                 is_shuffled: false,
+                volume: 1.0,
 
                 rx,
                 tx: sx.clone(),
@@ -169,6 +200,18 @@ impl MusicPlayer {
             },
             sx,
         )
+    }
+
+    pub fn snapshot(&self) -> PlayerSnapshot {
+        PlayerSnapshot {
+            song_id: self.playing_song.as_ref().map(|ps| ps.song_id),
+            is_playing: self.is_playing(),
+            is_paused: self.is_paused(),
+            elapsed: self.elapsed(),
+            volume: self.volume,
+            is_shuffled: self.is_shuffled,
+            loop_mode: self.loop_mode,
+        }
     }
 
     fn handle_cmd(&mut self, cmd: GlobalPlayerCmd) {
@@ -199,8 +242,35 @@ impl MusicPlayer {
                     self.start_current();
                 }
             }
+            GlobalPlayerCmd::Pause => self.pause(),
+            GlobalPlayerCmd::TogglePlayPause => {
+                if self.is_paused() {
+                    self.resume();
+                } else if self.is_playing() {
+                    self.pause();
+                } else if self.cursor < self.order.len() {
+                    self.handle_cmd(GlobalPlayerCmd::Play);
+                }
+            }
             GlobalPlayerCmd::Next => {
                 self.skip_to_next();
+            }
+            GlobalPlayerCmd::Previous => {
+                self.previous();
+            }
+            GlobalPlayerCmd::Seek(position) => {
+                self.seek(position);
+            }
+            GlobalPlayerCmd::SetVolume(volume) => {
+                self.set_volume(volume);
+            }
+            GlobalPlayerCmd::SetLoopMode(mode) => {
+                self.set_loop_mode(mode);
+            }
+            GlobalPlayerCmd::SetShuffle(enabled) => {
+                if let Some(orch) = self.orchestra.clone() {
+                    self.set_shuffle(enabled, &orch.collection);
+                }
             }
             GlobalPlayerCmd::ClearQueue => {
                 self.clear_queue();
@@ -239,7 +309,10 @@ impl MusicPlayer {
                     };
 
                     match cmd {
-                        Some(cmd) => self.handle_cmd(cmd),
+                        Some(cmd) => {
+                            self.handle_cmd(cmd);
+                            let _ = handle.send(M::from(PlayerMsg::State(self.snapshot())));
+                        }
                         None => {
                             let _ = handle.send(M::from(PlayerMsg::Tick(self.elapsed())));
                         }
@@ -448,7 +521,10 @@ impl MusicPlayer {
     fn output(&mut self) -> Option<&Output> {
         if self.output.is_none() {
             match Output::open(playback_speed(self.tuning_432)) {
-                Ok(output) => self.output = Some(output),
+                Ok(output) => {
+                    output.player.set_volume(self.volume);
+                    self.output = Some(output);
+                }
                 Err(e) => log::error!("cannot open the audio output: {e}"),
             }
         }
@@ -652,9 +728,10 @@ impl MusicPlayer {
         }
     }
 
-    pub fn set_volume(&self, volume: f32) {
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = volume.clamp(0.0, 1.0);
         if let Some(output) = self.output.as_ref() {
-            output.player.set_volume(volume);
+            output.player.set_volume(self.volume);
         }
     }
 
