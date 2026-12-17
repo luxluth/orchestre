@@ -317,13 +317,14 @@ pub fn render(
                         .width(Size::Fill)
                         .apply(theme.heading(Some(main_fg)))
                         .update_text_style(|s| {
-                            s.font_size = if album.name.len() > 60 {
+                            s.font_size = (if album.name.len() > 60 {
                                 24.0
                             } else if album.name.len() > 20 {
                                 36.0
                             } else {
                                 48.0
-                            };
+                            })
+                            .into();
                         }),
                 ),
                 text("ALBUM").style(Style::new().apply(theme.subtitle(Some(main_fg)))),

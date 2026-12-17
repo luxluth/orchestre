@@ -51,7 +51,7 @@ impl Theme {
     pub fn heading(&self, color: Option<Color>) -> impl Fn(Style) -> Style + '_ {
         return move |s| {
             s.update_text_style(|t| {
-                t.font_size = 48.0;
+                t.font_size = 48.0.into();
                 t.color = color.unwrap_or(clr!(ll_blue));
                 t.font_family = InterVariable.name();
                 t.font_weight = FontWeight::BOLD;
@@ -63,7 +63,7 @@ impl Theme {
     pub fn h2(&self, color: Option<Color>) -> impl Fn(Style) -> Style + '_ {
         return move |s| {
             s.update_text_style(|t| {
-                t.font_size = 32.0;
+                t.font_size = 32.0.into();
                 t.color = color.unwrap_or(self.fg());
                 t.font_family = InterVariable.name();
                 t.font_weight = FontWeight::BOLD;
@@ -75,7 +75,7 @@ impl Theme {
     pub fn subtitle(&self, color: Option<Color>) -> impl Fn(Style) -> Style + '_ {
         return move |s| {
             s.update_text_style(|t| {
-                t.font_size = 14.0;
+                t.font_size = 14.0.into();
                 t.color = color.unwrap_or(self.fg());
                 t.font_family = InterVariable.name();
             })

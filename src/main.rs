@@ -415,7 +415,6 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                     state.player.elapsed = position;
                     state.player.scrub = None;
                 }
-                PlayerUiMsg::Resized(width, height) => state.player.size = (width, height),
                 PlayerUiMsg::MiniHover(hovered) => state.player.mini_hover = hovered,
                 PlayerUiMsg::SetVolume(volume) => {
                     send(GlobalPlayerCmd::SetVolume(volume));
@@ -493,7 +492,7 @@ fn main() {
         library: LibraryState::default(),
         album_page: AlbumState::default(),
         player: PlayerState::default(),
-        theme: Theme::Light,
+        theme: Theme::Dark,
         orchestra: None,
     };
 

@@ -5,7 +5,9 @@ use mtk::{
     PointerEvents, PositionStrategy, Size, Style, SvgData, TextStyle, TransitionProperty,
     ViewStyleExt,
     animation::{Curve, Keyframes, Spring},
-    clr, rgba, router, switch,
+    clr,
+    layout::types::{Length, LengthEdges},
+    rgba, router, switch,
     text_property::{Alignment, FontWeight},
     ui::{
         EventKind, View, ViewEventExt,
@@ -34,7 +36,6 @@ pub struct PlayerState {
     /// Position under the pointer while the timeline is dragged.
     pub scrub: Option<Duration>,
     /// Size of the window: the full view is laid out in proportion to it.
-    pub size: (f32, f32),
     /// The pointer is over the mini player, which shows its buttons.
     pub mini_hover: bool,
 }
@@ -82,7 +83,6 @@ pub enum PlayerUiMsg {
     /// Seek to this many seconds into the track.
     Seek(f32),
     SetVolume(f32),
-    Resized(f32, f32),
     MiniHover(bool),
 }
 
@@ -148,7 +148,7 @@ fn progress(state: &PlayerState, np: &NowPlaying) -> f32 {
 fn icon(
     data: &str,
     color: Color,
-    size: u32,
+    size: Length,
 ) -> impl View<PlayerState, Message = PlayerUiMsg> + use<> {
     svg(SvgData::from_str(data).unwrap())
         .color(color)
@@ -158,8 +158,8 @@ fn icon(
         .fit(ObjectFit::Contain)
         .style(
             Style::new()
-                .width(Size::px(size as f32))
-                .height(Size::px(size as f32)),
+                .width(Size::Length(size.clone()))
+                .height(Size::Length(size)),
         )
 }
 
@@ -250,13 +250,13 @@ fn play_pause_icon(state: &PlayerState) -> &'static str {
 /// gets one `.style()`: a second one would replace the first's size.
 fn cover_art(
     np: &NowPlaying,
-    size: u32,
-    radius: f32,
+    size: Length,
+    radius: Length,
     lifted: bool,
 ) -> impl View<PlayerState, Message = PlayerUiMsg> + use<> {
     let style = Style::new()
-        .width(Size::px(size as f32))
-        .height(Size::px(size as f32))
+        .width(Size::Length(size.clone()))
+        .height(Size::Length(size))
         .flex_shrink(0.)
         .corner_radius(radius)
         .bg_color(np.bg);
@@ -366,10 +366,13 @@ fn mini(
     let controls = reveal(
         container((row((
             button(
-                icon(play_pause_icon(state), fg, 16),
+                icon(play_pause_icon(state), fg, Length::Px(16.)),
                 PlayerUiMsg::TogglePlay,
             ),
-            button(icon(icons::SKIP_FORWARD, fg, 16), PlayerUiMsg::Next),
+            button(
+                icon(icons::SKIP_FORWARD, fg, Length::Px(16.)),
+                PlayerUiMsg::Next,
+            ),
         ))
         .style(
             Style::new()
@@ -400,7 +403,12 @@ fn mini(
         ),
         played,
         row((
-            cover_art(&np, HEIGHT - 12, RADIUS - 6., false),
+            cover_art(
+                &np,
+                Length::Px((HEIGHT - 12) as f32),
+                Length::Px(RADIUS - 6.),
+                false,
+            ),
             title,
             controls,
         ))
@@ -433,17 +441,15 @@ fn expanded(
     state: &PlayerState,
     np: NowPlaying,
 ) -> impl View<PlayerState, Message = PlayerUiMsg> + use<> {
-    let (w, h) = match state.size {
-        (w, h) if w > 0. && h > 0. => (w, h),
-        _ => (1200., 780.),
-    };
     // The left column's width; the column ends a quarter of its width short
     // of the middle, and the cover, timeline and title sit centered on it.
-    let col = (0.30 * w).min(0.52 * h) * 1.14;
-    let left = (w / 2. - col * 1.25).max(32.);
-    let top = (h / 2. - col * 0.625).max(24.);
-    let cover = col.round() as u32;
-    let radius = 0.02 * h;
+    // Every length below follows it, resolved by the layout against the
+    // window.
+    let col: Length = (Length::Vw(0.30).min(Length::Vh(0.52)) * 1.14).into();
+    let of_col = |k: f32| col.clone() * k;
+    let left: Length = (Length::Vw(0.5) - of_col(1.25)).max(32.).into();
+    let top: Length = (Length::Vh(0.5) - of_col(0.625)).max(24.).into();
+    let radius = Length::Vh(0.02);
 
     // On the dominant color, like the album page; the controls over the
     // cover stay white on its dimmed art.
@@ -471,21 +477,25 @@ fn expanded(
     let controls = container((
         row((
             button(
-                icon(icons::SKIP_BACK, white, (col * 0.09) as u32),
+                icon(icons::SKIP_BACK, white, of_col(0.09)),
                 PlayerUiMsg::Previous,
             ),
             button(
-                icon(play_pause_icon(state), white, (col * 0.15) as u32),
+                icon(play_pause_icon(state), white, of_col(0.15)),
                 PlayerUiMsg::TogglePlay,
             ),
             button(
-                icon(icons::SKIP_FORWARD, white, (col * 0.09) as u32),
+                icon(icons::SKIP_FORWARD, white, of_col(0.09)),
                 PlayerUiMsg::Next,
             ),
         ))
-        .style(Style::new().gap(col * 0.12).align_items(AlignItems::Center)),
+        .style(
+            Style::new()
+                .gap(of_col(0.12))
+                .align_items(AlignItems::Center),
+        ),
         row((
-            icon(volume_icon(volume), white.with_alpha(200), 16),
+            icon(volume_icon(volume), white.with_alpha(200), Length::Px(16.)),
             scrubber(volume)
                 .thickness(5., 8.)
                 .colors(white, white.with_alpha(60))
@@ -496,17 +506,17 @@ fn expanded(
             Style::new()
                 .position(
                     PositionStrategy::absolute()
-                        .left(col * 0.22)
-                        .bottom(col * 0.06),
+                        .left(of_col(0.22))
+                        .bottom(of_col(0.06)),
                 )
-                .width(Size::px((col * 0.56).floor()))
+                .width(Size::Length(of_col(0.56)))
                 .gap(10.)
                 .align_items(AlignItems::Center),
         ),
     ))
     .style(
         fill_layer(Style::new())
-            .corner_radius(radius)
+            .corner_radius(radius.clone())
             .bg_color(rgba!(0, 0, 0, 100))
             .align_items(AlignItems::Center)
             .justify_content(JustifyContent::Center)
@@ -519,7 +529,7 @@ fn expanded(
     let timeline = row((
         time(state.scrub.unwrap_or(state.elapsed), Alignment::End),
         scrubber(progress(state, &np))
-            .thickness((0.017 * h).max(8.), (0.023 * h).max(11.))
+            .thickness(Length::Vh(0.017).max(8.), Length::Vh(0.023).max(11.))
             .colors(fg, fg.with_alpha(50))
             .on_scrub(move |at| PlayerUiMsg::Scrub(at * total))
             .on_seek(move |at| PlayerUiMsg::Seek(at * total)),
@@ -530,7 +540,7 @@ fn expanded(
             .width(Size::Fill)
             .gap(10.)
             .align_items(AlignItems::Center)
-            .padding(Edges::all(0.).top(col * 0.045).bottom(col * 0.03)),
+            .padding(LengthEdges::all(0.).top(of_col(0.045)).bottom(of_col(0.03))),
     );
 
     let metadata = column((
@@ -565,10 +575,10 @@ fn expanded(
     );
 
     let now_bar = column((
-        container((cover_art(&np, cover, radius, true), controls)).style(
+        container((cover_art(&np, col.clone(), radius, true), controls)).style(
             Style::new()
-                .width(Size::px(cover as f32))
-                .height(Size::px(cover as f32)),
+                .width(Size::Length(col.clone()))
+                .height(Size::Length(col.clone())),
         ),
         reveal(timeline, closing, Style::new().width(Size::Fill)),
         metadata,
@@ -576,7 +586,7 @@ fn expanded(
     .style(
         Style::new()
             .position(PositionStrategy::absolute().left(left).top(top))
-            .width(Size::px(cover as f32)),
+            .width(Size::Length(col.clone())),
     );
 
     // Reserved for lyrics, the queue, the visualizer and the up-next notice.
@@ -584,10 +594,12 @@ fn expanded(
         Style::new()
             .position(
                 PositionStrategy::absolute()
-                    .left(w / 2. + col * 0.25)
+                    .left(Length::Vw(0.5) + of_col(0.25))
                     .top(0.),
             )
-            .width(Size::px((w / 2. - col * 0.25).max(0.).floor()))
+            .width(Size::Length(
+                (Length::Vw(0.5) - of_col(0.25)).max(0.).into(),
+            ))
             .height(Size::percent(1.)),
     );
 
@@ -659,5 +671,4 @@ pub fn render(
                 .z_index(10)
                 .pointer_events(PointerEvents::None),
         )
-        .on_resize(|_, c| Some(PlayerUiMsg::Resized(c.w, c.h)))
 }

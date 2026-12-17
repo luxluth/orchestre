@@ -12,7 +12,7 @@ use std::{
 
 use mtk::{
     Color, Context, Node, Overflow, PositionStrategy, Size, Style,
-    effects::Radius,
+    layout::types::Length,
     ui::{Event, View, event::EventResult},
     winit::event::MouseButton,
 };
@@ -23,8 +23,8 @@ const SEEK_SETTLE: Duration = Duration::from_millis(900);
 
 pub struct Scrubber<Msg> {
     progress: f32,
-    thickness: f32,
-    active_thickness: f32,
+    thickness: Length,
+    active_thickness: Length,
     fill: Color,
     track: Color,
     on_scrub: Option<Rc<dyn Fn(f32) -> Msg>>,
@@ -35,8 +35,8 @@ pub struct Scrubber<Msg> {
 pub fn scrubber<Msg>(progress: f32) -> Scrubber<Msg> {
     Scrubber {
         progress: progress.clamp(0.0, 1.0),
-        thickness: 4.0,
-        active_thickness: 4.0,
+        thickness: Length::Px(4.0),
+        active_thickness: Length::Px(4.0),
         fill: Color::white,
         track: Color::white.with_alpha(60),
         on_scrub: None,
@@ -46,9 +46,10 @@ pub fn scrubber<Msg>(progress: f32) -> Scrubber<Msg> {
 
 impl<Msg> Scrubber<Msg> {
     /// Height at rest, and while hovered or dragged.
-    pub fn thickness(mut self, rest: f32, active: f32) -> Self {
+    pub fn thickness(mut self, rest: impl Into<Length>, active: impl Into<Length>) -> Self {
+        let rest = rest.into();
+        self.active_thickness = active.into().max(rest.clone()).into();
         self.thickness = rest;
-        self.active_thickness = active.max(rest);
         self
     }
 
@@ -76,12 +77,25 @@ impl<Msg> Scrubber<Msg> {
 
     /// The box that takes the pointer: as tall as the capsule at its
     /// thickest, plus some slack, so a thin bar is still easy to grab.
-    fn hit_height(&self) -> f32 {
+    fn hit_height(&self) -> Length {
         if self.interactive() {
-            self.active_thickness.max(12.0) + 8.0
+            (self.active_thickness.clone().max(12.0) + Length::Px(8.0)).into()
         } else {
-            self.thickness
+            self.thickness.clone()
         }
+    }
+
+    /// The capsule's height at `swell`: 0 at rest, 1 when active, a bit
+    /// past 1 while the spring overshoots.
+    fn height_at(&self, swell: f32) -> Length {
+        if swell == 0.0 {
+            return self.thickness.clone();
+        }
+        if swell == 1.0 {
+            return self.active_thickness.clone();
+        }
+        let grow = (self.active_thickness.clone() - self.thickness.clone()) * swell;
+        (self.thickness.clone() + grow).into()
     }
 }
 
@@ -94,8 +108,9 @@ pub struct ScrubberElement {
     /// Released position, shown until the player reports it or it times out.
     settling: Option<(f32, Instant)>,
     hovered: bool,
-    /// Current thickness and its speed, for the spring.
-    height: f32,
+    /// How far the capsule has swollen from its rest thickness to its
+    /// active one, and its speed, for the spring.
+    swell: f32,
     velocity: f32,
 }
 
@@ -107,13 +122,9 @@ impl ScrubberElement {
             .update_constraints(ctx, |c| c.width = Size::percent(progress));
     }
 
-    fn set_height(&mut self, ctx: &mut Context, height: f32) {
-        self.height = height;
-        let h = height.round().max(1.0) as u32;
+    fn set_height(&mut self, ctx: &mut Context, height: Length) {
         self.track
-            .update_constraints(ctx, |c| c.height = Size::px(h as f32));
-        self.track
-            .update_effects(ctx, |e| e.border.radius = Radius::all(height / 2.0));
+            .update_constraints(ctx, |c| c.height = Size::Length(height));
     }
 }
 
@@ -130,11 +141,11 @@ impl<Msg> Scrubber<Msg> {
         self.on_scrub.as_ref().map(|f| f(at))
     }
 
-    fn target_height(&self, element: &ScrubberElement) -> f32 {
+    fn target_swell(&self, element: &ScrubberElement) -> f32 {
         if element.hovered || element.drag.is_some() {
-            self.active_thickness
+            1.0
         } else {
-            self.thickness
+            0.0
         }
     }
 }
@@ -150,15 +161,16 @@ impl<State, Msg: 'static> View<State> for Scrubber<Msg> {
 
         Style::new()
             .width(Size::Fill)
-            .height(Size::px(self.hit_height().round()))
+            .height(Size::Length(self.hit_height()))
             .align_items(mtk::AlignItems::Center)
             .justify_content(mtk::JustifyContent::Center)
             .apply_to_node(ctx, hit);
 
         Style::new()
             .width(Size::Fill)
-            .height(Size::px(self.thickness.round().max(1.0)))
-            .corner_radius(self.thickness / 2.0)
+            .height(Size::Length(self.thickness.clone()))
+            // Half its shorter side: round ends at any thickness.
+            .corner_radius(Length::Percent(0.5))
             .bg_color(self.track)
             .overflow(Overflow::Hidden)
             .apply_to_node(ctx, track);
@@ -179,7 +191,7 @@ impl<State, Msg: 'static> View<State> for Scrubber<Msg> {
             drag: None,
             settling: None,
             hovered: false,
-            height: self.thickness,
+            swell: 0.0,
             velocity: 0.0,
         }
     }
@@ -195,13 +207,13 @@ impl<State, Msg: 'static> View<State> for Scrubber<Msg> {
                 .update_effects(ctx, |e| e.background = track.into());
         }
         if self.hit_height() != prev.hit_height() {
-            let h = self.hit_height().round() as u32;
+            let h = self.hit_height();
             element
                 .hit
-                .update_constraints(ctx, |c| c.height = Size::px(h as f32));
+                .update_constraints(ctx, |c| c.height = Size::Length(h));
         }
         if self.thickness != prev.thickness || self.active_thickness != prev.active_thickness {
-            ctx.request_frame();
+            element.set_height(ctx, self.height_at(element.swell));
         }
 
         if element.drag.is_some() {
@@ -239,20 +251,22 @@ impl<State, Msg: 'static> View<State> for Scrubber<Msg> {
     ) -> (EventResult, Option<Self::Message>) {
         match event {
             Event::Tick { dt } => {
-                let target = self.target_height(element);
-                if (element.height - target).abs() < 0.05 && element.velocity.abs() < 0.05 {
-                    if element.height != target {
-                        element.set_height(ctx, target);
+                let target = self.target_swell(element);
+                if (element.swell - target).abs() < 0.01 && element.velocity.abs() < 0.01 {
+                    if element.swell != target {
+                        element.swell = target;
+                        element.velocity = 0.0;
+                        element.set_height(ctx, self.height_at(target));
                     }
                     return (EventResult::Ignored, None);
                 }
                 // A slightly underdamped spring: the capsule swells a touch
                 // past its size, then settles.
                 let dt = dt.min(1.0 / 30.0);
-                let accel = 520.0 * (target - element.height) - 30.0 * element.velocity;
+                let accel = 520.0 * (target - element.swell) - 30.0 * element.velocity;
                 element.velocity += accel * dt;
-                let height = element.height + element.velocity * dt;
-                element.set_height(ctx, height);
+                element.swell += element.velocity * dt;
+                element.set_height(ctx, self.height_at(element.swell));
                 ctx.request_frame();
                 (EventResult::Ignored, None)
             }
