@@ -299,19 +299,10 @@ fn title_text(
 
 /// A view's background, as its first child: beside the content rather than
 /// around it, since a flight carries a morphable's whole subtree (a cover
-/// inside a morphing surface would not fly on its own). Flights start in tree
-/// order, so the surface's flies under the cover's and the title's.
-///
-/// The morphable sits in flow inside an absolute layer rather than being the
-/// layer itself: during a flight mtk holds its place with a placeholder of
-/// the same size but in flow, which would otherwise push the view's content
-/// aside (the mini card's buttons and artists dropped out of the card).
+/// inside a morphing surface would not fly on its own). Its flight goes under
+/// the cover's and the title's.
 fn surface(style: Style) -> impl View<PlayerState, Message = PlayerUiMsg> + use<> {
-    container((morphable(
-        "player-surface",
-        spacer().style(style.width(Size::Percent(1.)).height(Size::Percent(1.))),
-    ),))
-    .style(fill_layer(Style::new()))
+    morphable("player-surface", spacer().style(fill_layer(style))).morph_z(-1)
 }
 
 fn fill_layer(style: Style) -> Style {
