@@ -1,9 +1,9 @@
 use std::{sync::Arc, time::Duration};
 
 use mtk::{
-    AlignItems, Color, Edges, FlexDirection, FlexWrap, GridTrack, JustifyContent, Lens, ObjectFit, Overflow,
-    ScrollOffset, ScrollbarStyle, Size, Style, SvgData, TextSpan, TextStyle, TransitionProperty,
-    VerticalAlignment,
+    AlignItems, Color, Edges, FlexDirection, FlexWrap, GridTrack, JustifyContent, Lens, ObjectFit,
+    Overflow, ScrollOffset, ScrollbarStyle, Size, Style, SvgData, TextSpan, TextStyle,
+    TransitionProperty, VerticalAlignment,
     animation::{Curve, Keyframes, Repeat},
     clr, presence, switch,
     text_property::{Alignment, FontStyle, FontWeight},
@@ -447,7 +447,8 @@ fn album_artists(album: &Album, orchestra: &Orchestra) -> Vec<(Id, String, usize
         .into_iter()
         .filter_map(|(id, n)| {
             let artist = orchestra.get_artist(&id)?;
-            (artist.name != orchestra::indexer::UNKNOWN_ARTIST).then(|| (id, artist.name.clone(), n))
+            (artist.name != orchestra::indexer::UNKNOWN_ARTIST)
+                .then(|| (id, artist.name.clone(), n))
         })
         .collect();
     artists.sort_by(|a, b| {
@@ -504,7 +505,10 @@ fn artist_chip(
     let delay = (30.0 * index as f64).min(150.0);
     let entrance = Keyframes::new()
         .keyframe(0.0, Style::new().opacity(0.).scale(0.85))
-        .keyframe(delay / (delay + ENTRANCE_MS), Style::new().opacity(0.).scale(0.85))
+        .keyframe(
+            delay / (delay + ENTRANCE_MS),
+            Style::new().opacity(0.).scale(0.85),
+        )
         .keyframe(1.0, Style::new().opacity(1.).scale(1.0))
         .duration_ms(delay + ENTRANCE_MS)
         .curve(Curve::ease_out());
@@ -790,8 +794,7 @@ pub fn albums_list(
     virtual_list_count(album_count, ITEM_HEIGHT, move |i| {
         let start = i * 2;
         let end = (start + 2).min(albums_clone.len());
-        container((album_pair(&albums_clone[start..end], &orch_clone, theme),))
-        .style(
+        container((album_pair(&albums_clone[start..end], &orch_clone, theme),)).style(
             Style::new()
                 .width(Size::percent(1.0))
                 .height(Size::px(ITEM_HEIGHT))
@@ -803,11 +806,7 @@ pub fn albums_list(
     })
     .buffer(5)
     .scrollbar(scrollbar_style)
-    .style(
-        Style::new()
-            .width(Size::percent(1.0))
-            .height(Size::Fill),
-    )
+    .style(Style::new().width(Size::percent(1.0)).height(Size::Fill))
     .scroll_offset(ScrollOffset::Percent(state.list_run_offset))
     .on_scroll(|_, s| Some(LibraryMsg::SetListRunOffset(s.scroll_pct())))
 }
@@ -928,11 +927,7 @@ pub fn songs_list(
     })
     .buffer(5)
     .scrollbar(scrollbar_style)
-    .style(
-        Style::new()
-            .width(Size::percent(1.0))
-            .height(Size::Fill),
-    )
+    .style(Style::new().width(Size::percent(1.0)).height(Size::Fill))
     .scroll_offset(ScrollOffset::Percent(state.list_run_offset))
     .on_scroll(|_, s| Some(LibraryMsg::SetListRunOffset(s.scroll_pct())))
 }
