@@ -30,8 +30,8 @@ macro_rules! svg_display {
     ($data:expr, $color:expr, $size:expr) => {
         container((svg($data).color($color).fit(ObjectFit::Contain).style(
             Style::new()
-                .width(Size::Fixed($size))
-                .height(Size::Fixed($size)),
+                .width(Size::px($size as f32))
+                .height(Size::px($size as f32)),
         ),))
     };
 
@@ -42,8 +42,8 @@ macro_rules! svg_display {
             .stroke_width($stroke_w)
             .style(
                 Style::new()
-                    .width(Size::Fixed($size))
-                    .height(Size::Fixed($size)),
+                    .width(Size::px($size as f32))
+                    .height(Size::px($size as f32)),
             ),))
     };
 }

@@ -87,7 +87,7 @@ pub fn song_pill(
             .fill(theme.fg())
             .stroke_width(0.)
             .fit(ObjectFit::Contain)
-            .style(Style::new().width(Size::Fixed(18)).height(Size::Fixed(18)).on_active(|s| s.scale(0.96)))
+            .style(Style::new().width(Size::px(18.)).height(Size::px(18.)).on_active(|s| s.scale(0.96)))
             .on_event(EventKind::Click, move |_| Some(LibraryMsg::Play(id))),
         else => text(&format!("{}", index + 1)).style(
             Style::new().set_text_style(
@@ -101,8 +101,8 @@ pub fn song_pill(
     },))
     .style(
         Style::new()
-            .width(Size::Fixed(28))
-            .height(Size::Fixed(18))
+            .width(Size::px(28.))
+            .height(Size::px(18.))
             .align_items(AlignItems::Center)
             .justify_content(JustifyContent::Center),
     );
@@ -148,7 +148,7 @@ pub fn song_pill(
             .border(1.0, theme.teal_gray())
             .corner_radius(4.0)
             .overflow(Overflow::Hidden)
-            .width(Size::Percent(1.0))
+            .width(Size::percent(1.0))
             .align_items(AlignItems::Center)
             .gap(14.0)
             .padding(Edges::all(7.0))
@@ -157,7 +157,7 @@ pub fn song_pill(
     .on_event(EventKind::HoverIn, move |_| Some(LibraryMsg::HoverSong(id))),))
     .style(
         Style::new()
-            .width(Size::Percent(1.0))
+            .width(Size::percent(1.0))
             .padding(Edges::all(0.).right(10.)),
     )
 }
@@ -629,8 +629,8 @@ fn hovered_album_card(
     ))
     .style(
         Style::new()
-            .width(Size::Percent(0.4))
-            .height(Size::Percent(0.8))
+            .width(Size::percent(0.4))
+            .height(Size::percent(0.8))
             .padding(Edges::all(16.))
             .gap(10.)
             .corner_radius(12.)
@@ -760,7 +760,7 @@ fn hovered_song_card(
     ))
     .style(
         Style::new()
-            .width(Size::Percent(0.4))
+            .width(Size::percent(0.4))
             .padding(Edges::all(10.))
             .gap(10.)
             .corner_radius(12.)
@@ -793,8 +793,8 @@ pub fn albums_list(
         container((album_pair(&albums_clone[start..end], &orch_clone, theme),))
         .style(
             Style::new()
-                .width(Size::Percent(1.0))
-                .height(Size::Fixed(ITEM_HEIGHT as u32))
+                .width(Size::percent(1.0))
+                .height(Size::px(ITEM_HEIGHT))
                 .min_height(ITEM_HEIGHT)
                 .max_height(ITEM_HEIGHT)
                 .flex_shrink(0.0)
@@ -805,7 +805,7 @@ pub fn albums_list(
     .scrollbar(scrollbar_style)
     .style(
         Style::new()
-            .width(Size::Percent(1.0))
+            .width(Size::percent(1.0))
             .height(Size::Fill),
     )
     .scroll_offset(ScrollOffset::Percent(state.list_run_offset))
@@ -829,8 +829,8 @@ pub fn album_pair(
         Style::new()
             .grid_columns(GridTrack::repeat(2, GridTrack::Fr(1.)))
             .column_gap(10.)
-            .width(Size::Percent(1.0))
-            .height(Size::Percent(1.0)),
+            .width(Size::percent(1.0))
+            .height(Size::percent(1.0)),
     )
 }
 
@@ -854,7 +854,7 @@ pub fn album_pill(
     row((
         async_image(cover.get_path()).fit(ObjectFit::Cover).style(
             Style::new()
-                .height(Size::Fixed(35))
+                .height(Size::px(35.))
                 .aspect_ratio(1.0)
                 .bg_color(main_color)
                 .corner_radius(4.),
@@ -918,8 +918,8 @@ pub fn songs_list(
             .expect("sorted song ids come from the rendered library");
         container((song_pill(song, hsid, &orch_clone, theme, i),)).style(
             Style::new()
-                .width(Size::Percent(1.0))
-                .height(Size::Fixed(ITEM_HEIGHT as u32))
+                .width(Size::percent(1.0))
+                .height(Size::px(ITEM_HEIGHT))
                 .min_height(ITEM_HEIGHT)
                 .max_height(ITEM_HEIGHT)
                 .flex_shrink(0.0)
@@ -930,7 +930,7 @@ pub fn songs_list(
     .scrollbar(scrollbar_style)
     .style(
         Style::new()
-            .width(Size::Percent(1.0))
+            .width(Size::percent(1.0))
             .height(Size::Fill),
     )
     .scroll_offset(ScrollOffset::Percent(state.list_run_offset))
@@ -970,8 +970,8 @@ pub fn render(
             ))
             .style(
                 Style::new()
-                    .height(Size::Percent(1.0))
-                    .width(Size::Percent(0.6))
+                    .height(Size::percent(1.0))
+                    .width(Size::percent(0.6))
                     .padding(Edges::all(0.).bottom(20.))
                     .gap(20.),
             ),
@@ -986,7 +986,7 @@ pub fn render(
         ))
         .style(
             Style::new()
-                .width(Size::Percent(1.0))
+                .width(Size::percent(1.0))
                 .height(Size::Fill)
                 .gap(30.),
         ),

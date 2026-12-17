@@ -158,8 +158,8 @@ fn icon(
         .fit(ObjectFit::Contain)
         .style(
             Style::new()
-                .width(Size::Fixed(size))
-                .height(Size::Fixed(size)),
+                .width(Size::px(size as f32))
+                .height(Size::px(size as f32)),
         )
 }
 
@@ -255,8 +255,8 @@ fn cover_art(
     lifted: bool,
 ) -> impl View<PlayerState, Message = PlayerUiMsg> + use<> {
     let style = Style::new()
-        .width(Size::Fixed(size))
-        .height(Size::Fixed(size))
+        .width(Size::px(size as f32))
+        .height(Size::px(size as f32))
         .flex_shrink(0.)
         .corner_radius(radius)
         .bg_color(np.bg);
@@ -308,8 +308,8 @@ fn surface(style: Style) -> impl View<PlayerState, Message = PlayerUiMsg> + use<
 fn fill_layer(style: Style) -> Style {
     style
         .position(PositionStrategy::absolute().top(0.).left(0.))
-        .width(Size::Percent(1.))
-        .height(Size::Percent(1.))
+        .width(Size::percent(1.))
+        .height(Size::percent(1.))
 }
 
 /// The mini player: a pill in the corner with the cover and the title, the
@@ -330,14 +330,14 @@ fn mini(
     let played = reveal(
         container((spacer().style(
             Style::new()
-                .width(Size::Percent(progress(state, &np)))
-                .height(Size::Percent(1.))
+                .width(Size::percent(progress(state, &np)))
+                .height(Size::percent(1.))
                 .bg_color(theme.played_wash()),
         ),))
         .style(
             Style::new()
-                .width(Size::Percent(1.))
-                .height(Size::Percent(1.))
+                .width(Size::percent(1.))
+                .height(Size::percent(1.))
                 .corner_radius(RADIUS)
                 .overflow(Overflow::Hidden),
         ),
@@ -379,7 +379,7 @@ fn mini(
         ),))
         .style(
             Style::new()
-                .width(Size::Fixed(if hovered { 60 } else { 0 }))
+                .width(Size::px(if hovered { 60. } else { 0. }))
                 .flex_shrink(0.)
                 .overflow(Overflow::Hidden)
                 .opacity(if hovered { 1. } else { 0. })
@@ -415,7 +415,7 @@ fn mini(
         Style::new()
             .position(PositionStrategy::absolute().right(20.).bottom(20.))
             .width(Size::Fit)
-            .height(Size::Fixed(HEIGHT))
+            .height(Size::px(HEIGHT as f32))
             .pointer_events(PointerEvents::Auto),
     )
     .on_event(EventKind::HoverIn, |_| Some(PlayerUiMsg::MiniHover(true)))
@@ -424,8 +424,8 @@ fn mini(
 
     container((pill,)).style(
         Style::new()
-            .width(Size::Percent(1.))
-            .height(Size::Percent(1.)),
+            .width(Size::percent(1.))
+            .height(Size::percent(1.)),
     )
 }
 
@@ -455,7 +455,7 @@ fn expanded(
     let time = |d: Duration, alignment: Alignment| {
         text(&d.format_into_2_digit_seconds_multiple_part()).style(
             Style::new()
-                .width(Size::Fixed(44))
+                .width(Size::px(44.))
                 .flex_shrink(0.)
                 .set_text_style(
                     TextStyle::new()
@@ -499,7 +499,7 @@ fn expanded(
                         .left(col * 0.22)
                         .bottom(col * 0.06),
                 )
-                .width(Size::Fixed((col * 0.56) as u32))
+                .width(Size::px((col * 0.56).floor()))
                 .gap(10.)
                 .align_items(AlignItems::Center),
         ),
@@ -567,8 +567,8 @@ fn expanded(
     let now_bar = column((
         container((cover_art(&np, cover, radius, true), controls)).style(
             Style::new()
-                .width(Size::Fixed(cover))
-                .height(Size::Fixed(cover)),
+                .width(Size::px(cover as f32))
+                .height(Size::px(cover as f32)),
         ),
         reveal(timeline, closing, Style::new().width(Size::Fill)),
         metadata,
@@ -576,7 +576,7 @@ fn expanded(
     .style(
         Style::new()
             .position(PositionStrategy::absolute().left(left).top(top))
-            .width(Size::Fixed(cover)),
+            .width(Size::px(cover as f32)),
     );
 
     // Reserved for lyrics, the queue, the visualizer and the up-next notice.
@@ -587,8 +587,8 @@ fn expanded(
                     .left(w / 2. + col * 0.25)
                     .top(0.),
             )
-            .width(Size::Fixed((w / 2. - col * 0.25).max(0.) as u32))
-            .height(Size::Percent(1.)),
+            .width(Size::px((w / 2. - col * 0.25).max(0.).floor()))
+            .height(Size::percent(1.)),
     );
 
     let collapse = button(
@@ -596,7 +596,7 @@ fn expanded(
             .color(fg)
             .stroke_width(2.5)
             .fit(ObjectFit::Contain)
-            .style(Style::new().width(Size::Fixed(28)).height(Size::Fixed(28))),
+            .style(Style::new().width(Size::px(28.)).height(Size::px(28.))),
         PlayerUiMsg::Collapse,
     );
     let collapse = reveal(
@@ -613,8 +613,8 @@ fn expanded(
     ))
     .style(
         Style::new()
-            .width(Size::Percent(1.))
-            .height(Size::Percent(1.))
+            .width(Size::percent(1.))
+            .height(Size::percent(1.))
             .pointer_events(PointerEvents::Auto),
     )
     .on_global_key_down(|_, k| k.is_escape().then_some(PlayerUiMsg::Collapse))
@@ -651,8 +651,8 @@ pub fn render(
         .style(
             Style::new()
                 .position(PositionStrategy::absolute().top(0.).left(0.))
-                .width(Size::Percent(1.))
-                .height(Size::Percent(1.))
+                .width(Size::percent(1.))
+                .height(Size::percent(1.))
                 // Above the pages: their router raises a page to z-index 1
                 // while it transitions, which would otherwise pass over the
                 // mini player and dim it.

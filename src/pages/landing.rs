@@ -74,8 +74,8 @@ fn icon(
         .fit(ObjectFit::Contain)
         .style(
             Style::new()
-                .width(Size::Fixed(size))
-                .height(Size::Fixed(size)),
+                .width(Size::px(size as f32))
+                .height(Size::px(size as f32)),
         )
 }
 
@@ -98,7 +98,7 @@ fn folder_row(
 
     row((
         text(&format!("{}", index + 1)).style(
-            Style::new().width(Size::Fixed(28)).set_text_style(
+            Style::new().width(Size::px(28.)).set_text_style(
                 TextStyle::new()
                     .font_size(14.)
                     .color(theme.fg().with_alpha(180))
@@ -141,8 +141,8 @@ fn folder_row(
         },))
         .style(
             Style::new()
-                .width(Size::Fixed(22))
-                .height(Size::Fixed(22))
+                .width(Size::px(22.))
+                .height(Size::px(22.))
                 .align_items(AlignItems::Center)
                 .justify_content(JustifyContent::Center),
         ),
@@ -268,7 +268,7 @@ pub fn music_dirs_component(
     ))
     .style(
         Style::new()
-            .width(Size::Fixed(560))
+            .width(Size::px(560.))
             .gap(16.0)
             .padding(Edges::all(20.0))
             .bg_color(theme.bg())
@@ -286,8 +286,8 @@ pub fn render(
             .fit(ObjectFit::Contain)
             .style(
                 Style::new()
-                    .width(Size::Percent(0.70))
-                    .height(Size::Fixed(120))
+                    .width(Size::percent(0.70))
+                    .height(Size::px(120.))
                     .align_self(AlignSelf::Center),
             ),
         (!state.is_indexing).then_some(music_dirs_component(
@@ -303,8 +303,8 @@ pub fn render(
             .style(
                 Style::new()
                     .corner_radius(20.)
-                    .width(Size::Fixed(200))
-                    .height(Size::Fixed(10)),
+                    .width(Size::px(200.))
+                    .height(Size::px(10.)),
             ),
         ),
         state.error.as_ref().and_then(|e| {

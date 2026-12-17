@@ -102,8 +102,8 @@ pub fn song_pill(
                 .fit(ObjectFit::Contain)
                 .style(
                     Style::new()
-                        .width(Size::Fixed(18))
-                        .height(Size::Fixed(18))
+                        .width(Size::px(18.))
+                        .height(Size::px(18.))
                         .on_active(|s| s.scale(0.96)),
                 )
                 .on_event(EventKind::Click, move |_| Some(AlbumMsg::PlaySong(id))),
@@ -122,8 +122,8 @@ pub fn song_pill(
     ))
     .style(
         Style::new()
-            .width(Size::Fixed(28))
-            .height(Size::Fixed(18))
+            .width(Size::px(28.))
+            .height(Size::px(18.))
             .align_items(AlignItems::Center)
             .justify_content(JustifyContent::Center),
     );
@@ -176,7 +176,7 @@ pub fn song_pill(
             )
             .corner_radius(4.0)
             .overflow(Overflow::Hidden)
-            .width(Size::Percent(1.0))
+            .width(Size::percent(1.0))
             .align_items(AlignItems::Center)
             .gap(14.0)
             .padding(Edges::all(7.0))
@@ -196,7 +196,7 @@ pub fn song_pill(
     .on_event(EventKind::HoverOut, move |_| Some(AlbumMsg::HoverSongQuit))
     .style(
         Style::new()
-            .width(Size::Percent(1.0))
+            .width(Size::percent(1.0))
             .padding(Edges::all(0.).right(10.)),
     )
 }
@@ -357,7 +357,7 @@ pub fn render(
                 row((
                     async_image(cover.get_path()).fit(ObjectFit::Cover).style(
                         Style::new()
-                            .width(Size::Fixed(300))
+                            .width(Size::px(300.))
                             .aspect_ratio(1.0)
                             .border(1., main_fg.with_alpha(20))
                             .box_shadow(BoxShadow::new(rgba!(0, 0, 0, 45)).offset(0., 2.).blur(6.))
@@ -400,7 +400,7 @@ pub fn render(
                                 .fill(main_bg)
                                 .stroke_width(0.)
                                 .fit(ObjectFit::Contain)
-                                .style(Style::new().width(Size::Fixed(14)).height(Size::Fixed(14))),
+                                .style(Style::new().width(Size::px(14.)).height(Size::px(14.))),
                             text("Play").style(
                                 Style::new().set_text_style(
                                     TextStyle::new()

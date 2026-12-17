@@ -104,14 +104,14 @@ impl ScrubberElement {
     /// track's round start and end.
     fn show(&mut self, ctx: &mut Context, progress: f32) {
         self.fill
-            .update_constraints(ctx, |c| c.width = Size::Percent(progress));
+            .update_constraints(ctx, |c| c.width = Size::percent(progress));
     }
 
     fn set_height(&mut self, ctx: &mut Context, height: f32) {
         self.height = height;
         let h = height.round().max(1.0) as u32;
         self.track
-            .update_constraints(ctx, |c| c.height = Size::Fixed(h));
+            .update_constraints(ctx, |c| c.height = Size::px(h as f32));
         self.track
             .update_effects(ctx, |e| e.border.radius = Radius::all(height / 2.0));
     }
@@ -150,14 +150,14 @@ impl<State, Msg: 'static> View<State> for Scrubber<Msg> {
 
         Style::new()
             .width(Size::Fill)
-            .height(Size::Fixed(self.hit_height().round() as u32))
+            .height(Size::px(self.hit_height().round()))
             .align_items(mtk::AlignItems::Center)
             .justify_content(mtk::JustifyContent::Center)
             .apply_to_node(ctx, hit);
 
         Style::new()
             .width(Size::Fill)
-            .height(Size::Fixed(self.thickness.round().max(1.0) as u32))
+            .height(Size::px(self.thickness.round().max(1.0)))
             .corner_radius(self.thickness / 2.0)
             .bg_color(self.track)
             .overflow(Overflow::Hidden)
@@ -165,7 +165,7 @@ impl<State, Msg: 'static> View<State> for Scrubber<Msg> {
 
         Style::new()
             .position(PositionStrategy::absolute().top(0.).left(0.).bottom(0.))
-            .width(Size::Percent(self.progress))
+            .width(Size::percent(self.progress))
             .bg_color(self.fill)
             .apply_to_node(ctx, fill);
 
@@ -198,7 +198,7 @@ impl<State, Msg: 'static> View<State> for Scrubber<Msg> {
             let h = self.hit_height().round() as u32;
             element
                 .hit
-                .update_constraints(ctx, |c| c.height = Size::Fixed(h));
+                .update_constraints(ctx, |c| c.height = Size::px(h as f32));
         }
         if self.thickness != prev.thickness || self.active_thickness != prev.active_thickness {
             ctx.request_frame();

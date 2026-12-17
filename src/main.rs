@@ -438,8 +438,8 @@ fn app(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> {
 
     container((pages(state), player)).style(
         Style::new()
-            .width(Size::Percent(1.))
-            .height(Size::Percent(1.)),
+            .width(Size::percent(1.))
+            .height(Size::percent(1.)),
     )
 }
 

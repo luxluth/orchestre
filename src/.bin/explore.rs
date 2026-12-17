@@ -483,16 +483,16 @@ fn main() {
                 })),
                 wgpu_canvas(painter.clone()).style(
                     Style::new()
-                        .width(Size::Fixed(600))
-                        .height(Size::Fixed(400)),
+                        .width(Size::px(600.))
+                        .height(Size::px(400.)),
                 ),
             ))
             .style(
                 Style::new()
                     .bg_color(clr!(0x181818FF))
                     .padding(24.0)
-                    .width(Size::Percent(1.0))
-                    .height(Size::Percent(1.0))
+                    .width(Size::percent(1.0))
+                    .height(Size::percent(1.0))
                     .align_items(AlignItems::Center)
                     .justify_content(JustifyContent::Center),
             )
