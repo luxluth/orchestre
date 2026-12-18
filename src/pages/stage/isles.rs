@@ -12,7 +12,8 @@ use mtk::{
         BoxedView, BoxedViewExt, EventKind, View, ViewEventExt, ViewStyleExt,
         keyed::{keyed, keyed_sequence},
         widgets::{
-            async_image, column, container, row, scroll_view, spacer, svg, text, virtual_list_count,
+            async_image, column, container, rich_text, row, scroll_view, spacer, svg, text,
+            virtual_list_count,
         },
     },
 };
@@ -225,17 +226,10 @@ fn timeline(
     )
 }
 
-fn controls(
-    state: &PlayerState,
-    fg: Color,
-    w: f32,
-) -> impl View<StageState, Message = StageMsg> + use<> {
+fn controls(state: &PlayerState, fg: Color) -> impl View<StageState, Message = StageMsg> + use<> {
     let snapshot = state.snapshot.as_ref();
     let shuffled = snapshot.is_some_and(|s| s.is_shuffled);
     let looping = snapshot.map_or(LoopMode::Off, |s| s.loop_mode);
-    let volume = snapshot.map_or(1.0, |s| s.volume);
-    // Volume only where it fits beside the transport.
-    let wide = w >= 340.;
 
     let transport = row((
         control(
@@ -275,36 +269,13 @@ fn controls(
     ))
     .style(Style::new().gap(18.).align_items(AlignItems::Center));
 
-    let volume = wide.then(|| {
-        row((
-            spacer().style(Style::new().width(Size::Fill)),
-            glyph(volume_icon(volume), fg.with_alpha(160), 15., true),
-            container((scrubber(volume)
-                .thickness(4., 7.)
-                .colors(fg.with_alpha(200), fg.with_alpha(40))
-                .on_scrub(|v| player(PlayerUiMsg::SetVolume(v)))
-                .on_seek(|v| player(PlayerUiMsg::SetVolume(v))),))
-            .style(Style::new().width(Size::px(80.))),
-        ))
-        .style(
-            Style::new()
-                .width(Size::Fill)
-                .gap(8.)
-                .align_items(AlignItems::Center),
-        )
-    });
-
-    container((transport, volume)).style(
+    container((transport,)).style(
         Style::new()
             .width(Size::Fill)
             .height(Size::px(CONTROLS_H))
             .flex_shrink(0.)
             .align_items(AlignItems::Center)
-            .justify_content(if wide {
-                JustifyContent::Start
-            } else {
-                JustifyContent::Center
-            }),
+            .justify_content(JustifyContent::Center),
     )
 }
 
@@ -314,18 +285,11 @@ fn credits(
     fg: Color,
     size: f32,
     from: IsleId,
+    orch: &Orchestra,
 ) -> impl View<StageState, Message = StageMsg> + use<> {
     let by = style_text(size * 0.68, FontWeight::NORMAL, fg.with_alpha(170));
-    let artist = np.artist_ids.first().map(|id| {
-        link(
-            &np.artists,
-            by.clone(),
-            StageMsg::Open {
-                kind: IsleKind::Artist(*id),
-                from,
-            },
-        )
-    });
+    let artists = artist_links(&np.artist_ids, orch, from);
+    let artist = (!artists.is_empty()).then(|| links(artists, by.clone()));
     let album = np.album.as_ref().zip(np.album_id).map(|(name, id)| {
         link(
             name,
@@ -403,9 +367,9 @@ fn now_playing_body(room: Room, stage: &StageState, data: &StageData) -> Body {
             column((
                 cover(&np, col),
                 column((
-                    credits(&np, fg, title, room.id),
+                    credits(&np, fg, title, room.id, data.orchestra),
                     timeline(state, &np, fg),
-                    controls(state, fg, col),
+                    controls(state, fg),
                 ))
                 .style(Style::new().width(Size::Fill).gap(4.)),
             ))
@@ -431,9 +395,9 @@ fn now_playing_body(room: Room, stage: &StageState, data: &StageData) -> Body {
         return container((column((
             cover(&np, side),
             column((
-                credits(&np, fg, title, room.id),
+                credits(&np, fg, title, room.id, data.orchestra),
                 timeline(state, &np, fg),
-                controls(state, fg, side),
+                controls(state, fg),
             ))
             .style(Style::new().width(Size::Fill).gap(4.)),
         ))
@@ -450,14 +414,13 @@ fn now_playing_body(room: Room, stage: &StageState, data: &StageData) -> Body {
 
     if w >= h * 1.5 && h >= 96. {
         let side = h.min(w * 0.45);
-        let info_w = w - side - 18.;
         return row((
             cover(&np, side),
             column((
-                credits(&np, fg, title, room.id),
+                credits(&np, fg, title, room.id, data.orchestra),
                 spacer().style(Style::new().height(Size::Fill)),
                 timeline(state, &np, fg),
-                controls(state, fg, info_w),
+                controls(state, fg),
             ))
             .style(Style::new().width(Size::Fill).height(Size::Fill)),
         ))
@@ -478,9 +441,9 @@ fn now_playing_body(room: Room, stage: &StageState, data: &StageData) -> Body {
     column((
         art,
         column((
-            credits(&np, fg, title, room.id),
+            credits(&np, fg, title, room.id, data.orchestra),
             timeline(state, &np, fg),
-            controls(state, fg, w),
+            controls(state, fg),
         ))
         .style(Style::new().width(Size::Fill).gap(4.).flex_shrink(0.)),
     ))
@@ -673,7 +636,6 @@ fn tracks_body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
     virtual_list_count(songs.len(), TRACK_ROW, move |i| {
         let song = orchestra.get_song(&songs[i]);
         let title = song.map_or(String::new(), |s| s.title.clone());
-        let artist = song.map_or(String::new(), |s| artists_of(s, &orchestra));
         let album = song
             .and_then(|s| s.album)
             .and_then(|id| orchestra.get_album(&id))
@@ -681,7 +643,7 @@ fn tracks_body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
         let length = song.map_or(String::new(), |s| {
             s.duration.format_into_2_digit_seconds_multiple_part()
         });
-        let first_artist = song.and_then(|s| s.artists.first().copied());
+        let artist_ids = song.map(|s| s.artists.clone()).unwrap_or_default();
         let album_id = song.and_then(|s| s.album);
         let current = playing.is_some() && playing == song.map(|s| s.id);
         let dim = |a: u8| if current { fg } else { fg.with_alpha(a) };
@@ -702,14 +664,15 @@ fn tracks_body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
                 ),
             ),
             show_artist.then(|| {
-                opener(
-                    &artist,
-                    column_w,
+                container((links(
+                    artist_links(&artist_ids, &orchestra, from),
                     style_text(12., FontWeight::NORMAL, dim(150)),
-                    first_artist.map(|id| StageMsg::Open {
-                        kind: IsleKind::Artist(id),
-                        from,
-                    }),
+                ),))
+                .style(
+                    Style::new()
+                        .width(Size::px(column_w))
+                        .flex_shrink(0.)
+                        .overflow(Overflow::Hidden),
                 )
             }),
             show_album.then(|| {
@@ -1150,22 +1113,57 @@ fn opener(
     )
 }
 
-/// Text that opens something when clicked: brighter under the pointer.
+/// Text that opens something when clicked, underlined under the pointer.
 fn link(
     s: &str,
     style: TextStyle,
     msg: StageMsg,
 ) -> impl View<StageState, Message = StageMsg> + use<> {
-    container((text(s).style(Style::new().set_text_style(style.wrap(false))),))
-        .style(
-            Style::new()
-                .flex_shrink(1.)
-                .overflow(Overflow::Hidden)
-                .opacity(0.85)
-                .on_hover(|s| s.opacity(1.))
-                .transition(TransitionProperty::Opacity, 120., Curve::ease_out()),
-        )
-        .on_event(EventKind::Click, move |_| Some(msg.clone()))
+    links(vec![(s.to_string(), msg)], style)
+}
+
+/// Names put together with commas, each opening its own thing when
+/// clicked, and underlined under the pointer.
+fn links(
+    parts: Vec<(String, StageMsg)>,
+    style: TextStyle,
+) -> impl View<StageState, Message = StageMsg> + use<> {
+    let mut joined = String::new();
+    let mut spans = Vec::with_capacity(parts.len());
+    let mut msgs = Vec::with_capacity(parts.len());
+    for (i, (name, msg)) in parts.into_iter().enumerate() {
+        if i > 0 {
+            joined.push_str(", ");
+        }
+        spans.push(
+            mtk::TextSpan::new(joined.len()..joined.len() + name.len())
+                .hover_underline()
+                .id(i),
+        );
+        joined.push_str(&name);
+        msgs.push(msg);
+    }
+    container((rich_text(joined)
+        .spans(spans)
+        .text_style(style.wrap(false))
+        .on_span_click(move |i, _| msgs.get(i).cloned()),))
+    .style(Style::new().flex_shrink(1.).overflow(Overflow::Hidden))
+}
+
+/// Each artist of `ids`, as a link that opens them.
+fn artist_links(ids: &[Id], orch: &Orchestra, from: IsleId) -> Vec<(String, StageMsg)> {
+    ids.iter()
+        .filter_map(|id| orch.get_artist(id))
+        .map(|a| {
+            (
+                a.name.clone(),
+                StageMsg::Open {
+                    kind: IsleKind::Artist(a.id),
+                    from,
+                },
+            )
+        })
+        .collect()
 }
 
 pub(super) fn minutes(total: std::time::Duration) -> String {
@@ -1378,40 +1376,49 @@ fn queue_body(room: Room, data: &StageData) -> Body {
     if next.is_empty() {
         return note("Nothing queued", Some("Play an album or a track"), fg);
     }
-    let orch = data.orchestra;
+    let orch = data.orchestra.clone();
     let show_cover = w >= 260.;
-    let rows = keyed_sequence(next.iter().map(|(item, kind)| {
+    // Only the rows in view are built: a queue can hold the whole library,
+    // and the isle is rebuilt at every tick of the player.
+    virtual_list_count(next.len(), QUEUE_ROW, move |i| {
+        let (item, kind) = next[i];
         let song = orch.get_song(&item.song_id);
         let album = song
             .and_then(|s| s.album)
             .and_then(|id| orch.get_album(&id));
-        let (path, tint) = album_art(album, orch, fg);
-        let artist = song.map_or(String::new(), |s| artists_of(s, orch));
+        let (path, tint) = album_art(album, &orch, fg);
+        let artist = song.map_or(String::new(), |s| artists_of(s, &orch));
         let lead = if show_cover {
             small_cover(path, tint, 30.).boxed()
         } else {
             spacer().style(Style::new().width(Size::px(0.))).boxed()
         };
-        keyed(
-            item.queue_id,
-            track_row(
-                lead,
-                song.map_or("", |s| s.title.as_str()),
-                Some(&artist),
-                &song.map_or(String::new(), |s| {
-                    s.duration.format_into_2_digit_seconds_multiple_part()
-                }),
-                false,
-                fg,
-                player(PlayerUiMsg::PlayQueued(item.queue_id, *kind)),
-            ),
+        container((track_row(
+            lead,
+            song.map_or("", |s| s.title.as_str()),
+            Some(&artist),
+            &song.map_or(String::new(), |s| {
+                s.duration.format_into_2_digit_seconds_multiple_part()
+            }),
+            false,
+            fg,
+            player(PlayerUiMsg::PlayQueued(item.queue_id, kind)),
+        ),))
+        .style(
+            Style::new()
+                .width(Size::Fill)
+                .height(Size::px(QUEUE_ROW))
+                .flex_shrink(0.)
+                .justify_content(JustifyContent::Center),
         )
-    }));
-    scroll_view(column(rows).style(Style::new().width(Size::Fill).gap(2.)))
-        .scrollbar(scrollbar(fg))
-        .style(Style::new().width(Size::Fill).height(Size::Fill))
-        .boxed()
+    })
+    .buffer(6)
+    .scrollbar(scrollbar(fg))
+    .style(Style::new().width(Size::Fill).height(Size::Fill))
+    .boxed()
 }
+
+const QUEUE_ROW: f32 = 48.;
 
 /// One album: its cover and facts, Play and Shuffle, its tracks, and more
 /// by its artist.
@@ -1796,4 +1803,28 @@ pub fn album_songs<'a>(album: &Album, orchestra: &'a Orchestra) -> Vec<&'a Song>
         .collect();
     songs.sort_by_key(|s| (s.disc, s.track));
     songs
+}
+
+/// The volume, for the whole app: the speaker, and a slider to drag or
+/// click.
+pub fn volume(
+    player_state: &PlayerState,
+    fg: Color,
+) -> impl View<StageState, Message = StageMsg> + use<> {
+    let volume = player_state.snapshot.as_ref().map_or(1.0, |s| s.volume);
+    row((
+        glyph(volume_icon(volume), fg.with_alpha(170), 15., true),
+        container((scrubber(volume)
+            .thickness(4., 7.)
+            .colors(fg.with_alpha(200), fg.with_alpha(40))
+            .on_scrub(|v| player(PlayerUiMsg::SetVolume(v)))
+            .on_seek(|v| player(PlayerUiMsg::SetVolume(v))),))
+        .style(Style::new().width(Size::px(84.))),
+    ))
+    .style(
+        Style::new()
+            .gap(8.)
+            .flex_shrink(0.)
+            .align_items(AlignItems::Center),
+    )
 }

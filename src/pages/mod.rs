@@ -8,6 +8,9 @@ pub mod landing;
 pub mod player;
 pub mod stage;
 
+/// The name, drawn: `currentColor` takes the color it is given.
+pub const BANNER: &str = include_str!("../assets/banner.svg");
+
 /// Height of the stage's top bar.
 pub const BAR_HEIGHT: f32 = 44.;
 

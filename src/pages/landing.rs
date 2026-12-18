@@ -19,7 +19,7 @@ use crate::{
     pages::Theme,
 };
 
-const BANNER: &'static str = include_str!("../assets/banner.svg");
+use super::BANNER;
 
 #[derive(Lens, Clone, Debug)]
 pub struct LandingState {

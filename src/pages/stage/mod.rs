@@ -31,7 +31,7 @@ use crate::{
     icons,
     orchestra::track::Id,
     pages::{
-        BAR_HEIGHT, Theme,
+        BANNER, BAR_HEIGHT, Theme,
         player::{FLIGHT, PlayerUiMsg},
     },
 };
@@ -1024,7 +1024,15 @@ fn top_bar(
 
     os_draggable(
         row((
-            text("orchestre").style(Style::new().set_text_style(label(15., FontWeight::BOLD, fg))),
+            svg(SvgData::from_str(BANNER).unwrap())
+                .color(fg)
+                .fit(ObjectFit::Contain)
+                .style(
+                    Style::new()
+                        .width(Size::px(84.))
+                        .height(Size::px(21.))
+                        .flex_shrink(0.),
+                ),
             text(&totals).style(
                 Style::new().set_text_style(
                     TextStyle::new()
@@ -1037,6 +1045,7 @@ fn top_bar(
             spacer().style(Style::new().width(Size::Fill)),
             search,
             spacer().style(Style::new().width(Size::Fill)),
+            isles::volume(data.player, fg),
             add,
         ))
         .style(
