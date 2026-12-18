@@ -32,6 +32,7 @@ use crate::{
         landing::{LandingMsg, LandingState},
         library::{FilterTag, LibraryMsg, LibraryState, Order, SortMetric},
         player::{PlayerState, PlayerUiMsg},
+        stage::{StageMsg, StageState},
     },
 };
 
@@ -43,6 +44,7 @@ pub enum AppMsg {
     AlbumPage(AlbumMsg),
     Player(PlayerMsg),
     PlayerUi(PlayerUiMsg),
+    Stage(StageMsg),
     /// Escape, from anywhere: closes the innermost thing open.
     Escape,
 }
@@ -64,6 +66,7 @@ enum Page {
     Landing,
     Library,
     Album,
+    Stage,
 }
 
 #[derive(Lens)]
@@ -77,6 +80,7 @@ pub struct Supervisor {
     pub library: LibraryState,
     pub album_page: AlbumState,
     pub player: PlayerState,
+    pub stage: StageState,
     pub theme: Theme,
     pub orchestra: Option<Arc<Orchestra>>,
 }
@@ -146,12 +150,13 @@ fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
             return update(state, AppMsg::PlayerUi(PlayerUiMsg::Collapse));
         }
         match state.current_page {
+            Page::Stage if state.stage.can_dismiss() => state.stage.update(StageMsg::Dismiss),
             Page::Album => state.current_page = Page::Library,
             Page::Library if !state.library.search.is_empty() => {
                 state.library.search.clear();
                 run_search(state);
             }
-            Page::Landing | Page::Library => {}
+            Page::Landing | Page::Library | Page::Stage => {}
         }
         return None;
     }
@@ -300,9 +305,9 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 }
                 let album_gone = orch.get_album(&state.album_page.album_id).is_none();
                 match state.current_page {
-                    Page::Landing => state.current_page = Page::Library,
+                    Page::Landing => state.current_page = Page::Stage,
                     Page::Album if album_gone => state.current_page = Page::Library,
-                    Page::Library | Page::Album => {}
+                    Page::Library | Page::Album | Page::Stage => {}
                 }
             }
             OrchestraMsg::NeedIndexing => {
@@ -487,6 +492,7 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
         },
         // Handled in `update`.
         AppMsg::Escape => {}
+        AppMsg::Stage(msg) => state.stage.update(msg),
         AppMsg::PlayerUi(msg) => {
             let send = |cmd| {
                 let _ = state.mp_sx.send(cmd);
@@ -561,6 +567,7 @@ fn pages(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> 
         },
         Page::Album => PageTransition::asymmetric(Motion::fade_in(), Motion::slide_out_bottom())
             .duration_ms(220.0),
+        Page::Stage => PageTransition::fade().duration_ms(220.0),
     })
 }
 
@@ -573,6 +580,9 @@ fn render_page(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + 
 
             (Page::Album, Some(orch)) => pages::album::render(&state.album_page, orch, state.theme)
                 .adapt(Supervisor::album_page, AppMsg::AlbumPage),
+
+            (Page::Stage, Some(_)) => pages::stage::render(&state.stage, state.theme)
+                .adapt(Supervisor::stage, AppMsg::Stage),
 
             _ => pages::landing::render(&state.landing, state.theme)
                 .adapt(Supervisor::landing, AppMsg::Landing),
@@ -599,6 +609,7 @@ fn main() {
         library: LibraryState::default(),
         album_page: AlbumState::default(),
         player: PlayerState::default(),
+        stage: StageState::default(),
         theme: Theme::Dark,
         orchestra: None,
     };

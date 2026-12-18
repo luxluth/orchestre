@@ -8,6 +8,7 @@ pub mod album;
 pub mod landing;
 pub mod library;
 pub mod player;
+pub mod stage;
 
 /// Height of the bar at the top of the library and album pages, so their
 /// back button, title and controls sit at the same place.
@@ -41,6 +42,8 @@ impl Theme {
     colored!(fg, clr!(white), clr!(black));
     colored!(border, clr!(0x222222FF), clr!(0xe8e8e8FF));
     colored!(border_accent, clr!(0x2a2a2aFF), clr!(0xf0f0f0FF));
+    // Behind the isles, a step darker than them.
+    colored!(stage, clr!(0x101010FF), clr!(0xF0F0F0FF));
     // The played part of the song behind the mini player: opaque, since
     // a translucent fg reads very differently on dark and light.
     colored!(played_wash, clr!(0x262626FF), clr!(0xEDEDEDFF));

@@ -184,7 +184,7 @@ fn button(
 /// end of the transition, so this one reaches its target at 30 % of it,
 /// overshoots by 4.5 % and springs back by 70 %: quick to arrive, with a bit
 /// of give, and no slow creep at the end.
-const FLIGHT: Spring = Spring::new(1.0, 100.0, 14.0);
+pub const FLIGHT: Spring = Spring::new(1.0, 100.0, 14.0);
 
 /// How long the router's transition lasts: flights arrive at about 200 ms
 /// and are settled by about 450 ms.

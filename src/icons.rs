@@ -25,6 +25,9 @@ pub const MIC_VOCAL: &str = include_str!("./assets/icons/mic-vocal.svg");
 pub const X: &str = include_str!("./assets/icons/x.svg");
 pub const CHEVRON_DOWN: &str = include_str!("./assets/icons/chevron-down.svg");
 pub const CHEVRON_LEFT: &str = include_str!("./assets/icons/chevron-left.svg");
+pub const PLUS: &str = include_str!("./assets/icons/plus.svg");
+pub const MAXIMIZE: &str = include_str!("./assets/icons/maximize-2.svg");
+pub const MINIMIZE: &str = include_str!("./assets/icons/minimize-2.svg");
 
 #[macro_export]
 macro_rules! svg_display {
