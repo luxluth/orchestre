@@ -293,7 +293,10 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
         },
         // Handled in `update`.
         AppMsg::Escape | AppMsg::LyricsTick(_) => {}
-        AppMsg::Stage(msg) => state.stage.update(msg),
+        AppMsg::Stage(msg) => {
+            state.stage.update(msg);
+            state.stage.persist();
+        }
         AppMsg::PlayerUi(msg) => {
             let send = |cmd| {
                 let _ = state.mp_sx.send(cmd);

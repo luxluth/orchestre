@@ -16,6 +16,7 @@ pub mod indexer;
 pub mod kmeans;
 pub mod lyrics;
 pub mod mu_thread;
+pub mod session;
 pub mod source;
 pub mod track;
 
@@ -23,7 +24,7 @@ pub struct Utils;
 
 impl Utils {
     pub fn cache_dir() -> PathBuf {
-        let cache_dir = dirs::cache_dir().unwrap().join("lorchestre");
+        let cache_dir = dirs::cache_dir().unwrap().join("orchestre");
         if !cache_dir.exists() {
             let _ = DirBuilder::new()
                 .recursive(true)

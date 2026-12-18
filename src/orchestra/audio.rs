@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::orchestra::Orchestra;
 use crate::orchestra::track::{Id, MusicCollection};
 
+use super::session::{Current, Session};
 use super::source::{Output, playback_speed, track_source};
 
 /// The next track is appended to the output this long before the current one
@@ -97,7 +98,13 @@ pub struct MusicPlayer {
     agc_enabled: Arc<AtomicBool>,
     orchestra: Option<Arc<Orchestra>>,
     progress_ref: Arc<AtomicU64>,
+    /// The last session written to disk; `None` until the one from the last
+    /// run is restored, so an empty player never overwrites it.
+    saved: Option<Session>,
 }
+
+/// How much playing time may go unsaved: a crash loses at most this much.
+const SAVE_EVERY_MS: u64 = 2000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum QueueKind {
@@ -205,6 +212,7 @@ impl MusicPlayer {
                 agc_enabled: Arc::new(AtomicBool::new(true)),
                 orchestra: None,
                 progress_ref: Arc::new(AtomicU64::new(0)),
+                saved: None,
             },
             sx,
         )
@@ -233,7 +241,22 @@ impl MusicPlayer {
 
     fn handle_cmd(&mut self, cmd: GlobalPlayerCmd) {
         match cmd {
-            GlobalPlayerCmd::SetOrchestra(orch) => self.orchestra = Some(orch),
+            GlobalPlayerCmd::SetOrchestra(orch) => {
+                let first = self.orchestra.is_none();
+                self.orchestra = Some(orch);
+                // The library is needed to play anything: the last session
+                // comes back with the first one.
+                if first {
+                    let session = Session::load();
+                    if let Some(at) = session.as_ref().and_then(|s| self.restore(s)) {
+                        // Loaded, but paused where it stopped.
+                        self.start_current();
+                        self.pause();
+                        self.seek(at);
+                    }
+                    self.saved = Some(session.unwrap_or_else(|| self.session()));
+                }
+            }
             GlobalPlayerCmd::Enqueue(song_id) => {
                 self.enqueue(song_id);
             }
@@ -339,9 +362,136 @@ impl MusicPlayer {
                     }
 
                     self.preload_if_due();
+                    self.save_session();
                 }
             })
             .unwrap();
+    }
+
+    /// The listening session as it stands.
+    pub fn session(&self) -> Session {
+        let current = self.playing_song.as_ref().map(|ps| Current {
+            song: ps.song_id,
+            from_queue: ps.qorigin == QueueKind::Normal,
+            elapsed_ms: self.elapsed().as_millis() as u64,
+        });
+        Session {
+            volume: self.volume,
+            loop_mode: match self.loop_mode {
+                LoopMode::Off => 0,
+                LoopMode::Track => 1,
+                LoopMode::Queue => 2,
+            },
+            shuffled: self.is_shuffled,
+            queue: self.playback_queue.iter().map(|i| i.song_id).collect(),
+            order: self.order.iter().map(|&i| i as u32).collect(),
+            cursor: self.cursor as u32,
+            cursor_played: self.cursor_played,
+            play_next: self.override_queue.iter().map(|i| i.song_id).collect(),
+            history: self.history.iter().map(|i| i.song_id).collect(),
+            current,
+        }
+    }
+
+    /// Writes the session when it changed, or when the track went on by
+    /// [`SAVE_EVERY_MS`] since the last write.
+    fn save_session(&mut self) {
+        let Some(saved) = self.saved.as_ref() else {
+            return;
+        };
+        let now = self.session();
+        let elapsed = |s: &Session| s.current.as_ref().map_or(0, |c| c.elapsed_ms);
+        if now.same_but_time(saved) && elapsed(&now).abs_diff(elapsed(saved)) < SAVE_EVERY_MS {
+            return;
+        }
+        if let Err(e) = now.save() {
+            log::warn!("cannot save the session: {e}");
+        }
+        self.saved = Some(now);
+    }
+
+    /// Puts back a session from the last run, leaving out the tracks no
+    /// longer in the library. Returns how far the current track got, for the
+    /// caller to load it there: nothing plays yet.
+    fn restore(&mut self, session: &Session) -> Option<Duration> {
+        let orch = self.orchestra.clone()?;
+        let known = |id: &Id| orch.collection.songs.contains_key(id);
+
+        self.set_volume(session.volume);
+        self.loop_mode = match session.loop_mode {
+            1 => LoopMode::Track,
+            2 => LoopMode::Queue,
+            _ => LoopMode::Off,
+        };
+        self.is_shuffled = session.shuffled;
+
+        // Queue positions, old to new, for the tracks still there.
+        let mut moved = Vec::with_capacity(session.queue.len());
+        for id in &session.queue {
+            if known(id) {
+                moved.push(Some(self.playback_queue.len()));
+                self.playback_queue.push(QueueItem::new(*id));
+            } else {
+                moved.push(None);
+            }
+        }
+        let cursor = session.cursor as usize;
+        let mut kept_cursor = false;
+        for (pos, &old) in session.order.iter().enumerate() {
+            if let Some(Some(new)) = moved.get(old as usize) {
+                if pos == cursor {
+                    kept_cursor = true;
+                    self.cursor = self.order.len();
+                } else if pos < cursor {
+                    self.cursor = self.order.len() + 1;
+                }
+                self.order.push(*new);
+            }
+        }
+        // A play order that does not cover the queue is from a damaged file:
+        // fall back to the queue's own order.
+        if self.order.len() != self.playback_queue.len() {
+            self.order = (0..self.playback_queue.len()).collect();
+            self.cursor = 0;
+            kept_cursor = false;
+        }
+        self.cursor_played = session.cursor_played && kept_cursor;
+        self.override_queue = session
+            .play_next
+            .iter()
+            .filter(|id| known(id))
+            .map(|id| QueueItem::new(*id))
+            .collect();
+        self.history = session
+            .history
+            .iter()
+            .filter(|id| known(id))
+            .map(|id| QueueItem::new(*id))
+            .collect();
+
+        let Some(current) = session.current.as_ref().filter(|c| known(&c.song)) else {
+            self.cursor_played = false;
+            return None;
+        };
+        let at_cursor = (current.from_queue && self.cursor_played)
+            .then(|| self.order.get(self.cursor).map(|&i| self.playback_queue[i]))
+            .flatten()
+            .filter(|item| item.song_id == current.song);
+        if current.from_queue && at_cursor.is_none() {
+            self.cursor_played = false;
+        }
+        let (item, kind) = match at_cursor {
+            Some(item) => (item, QueueKind::Normal),
+            None => (QueueItem::new(current.song), QueueKind::Override),
+        };
+        self.playing_song = Some(PlayingSong {
+            queue_id: item.queue_id,
+            song_id: item.song_id,
+            qorigin: kind,
+            duration: self.song_duration(item.song_id),
+            token: 0,
+        });
+        Some(Duration::from_millis(current.elapsed_ms))
     }
 
     /// Appends a track to the end of the playback queue
@@ -944,6 +1094,48 @@ mod tests {
             step: Step::Cursor(0),
         };
         player.advance(next, false);
+    }
+
+    #[test]
+    fn a_session_comes_back_without_the_tracks_gone() {
+        let (mut player, ids) = player_with(&["a", "b", "c", "d"]);
+        start(&mut player);
+        go(&mut player, false); // on "b"
+        player.override_queue.push(QueueItem::new(ids[3]));
+        player.set_volume(0.4);
+        player.loop_mode = LoopMode::Queue;
+        let session = player.session();
+        assert_eq!(session.current.as_ref().map(|c| c.song), Some(ids[1]));
+
+        // "a" left the library meanwhile.
+        let (mut back, _) = player_with(&["b", "c", "d"]);
+        back.clear_queue();
+        let at = back.restore(&session);
+        assert_eq!(at, Some(Duration::ZERO));
+        assert_eq!(back.volume, 0.4);
+        assert_eq!(back.loop_mode, LoopMode::Queue);
+        let queue: Vec<Id> = back.playback_queue.iter().map(|i| i.song_id).collect();
+        assert_eq!(queue, vec![ids[1], ids[2], ids[3]]);
+        // Still on "b", from the queue, with "c" then "d" to come.
+        let ps = back.playing_song.as_ref().unwrap();
+        assert_eq!((ps.song_id, ps.qorigin), (ids[1], QueueKind::Normal));
+        assert_eq!(back.cursor, 0);
+        assert!(back.cursor_played);
+        assert_eq!(back.override_queue[0].song_id, ids[3]);
+        assert_eq!(go(&mut back, false), Some(ids[3])); // play next first
+        assert_eq!(go(&mut back, false), Some(ids[2]));
+    }
+
+    #[test]
+    fn a_session_survives_its_file() {
+        let (mut player, _) = player_with(&["a", "b"]);
+        start(&mut player);
+        let session = player.session();
+        let mut bytes = Vec::new();
+        bincode::encode_into_std_write(&session, &mut bytes, bincode::config::standard()).unwrap();
+        let (back, _): (Session, _) =
+            bincode::decode_from_slice(&bytes, bincode::config::standard()).unwrap();
+        assert_eq!(back, session);
     }
 
     #[test]

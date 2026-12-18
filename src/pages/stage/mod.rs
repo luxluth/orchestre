@@ -9,6 +9,7 @@
 
 pub mod isles;
 pub mod layout;
+mod saved;
 
 use mtk::{
     AlignItems, BoxShadow, CursorIcon, Edges, Lens, ObjectFit, Overflow, PointerEvents,
@@ -180,10 +181,55 @@ pub struct StageState {
     /// Whether isles spring to their new rectangle. Off for the window's own
     /// resizing, which they follow at once.
     animate: bool,
+    /// `layout.conf` as last written, to write it only when it changes.
+    saved: String,
 }
 
 impl Default for StageState {
+    /// The stage as it was left, or the first one.
     fn default() -> Self {
+        let (layout, isles) = saved::load().unwrap_or_else(first_stage);
+        StageState {
+            next_id: isles.iter().map(|i| i.id.0).max().unwrap_or(0) + 1,
+            saved: saved::serialize(&layout, &isles),
+            layout,
+            isles,
+            expanded: None,
+            floating: None,
+            size: None,
+            origin: (0., 0.),
+            resizing: None,
+            moving: None,
+            lyric_heights: None,
+            adding: false,
+            query: String::new(),
+            animate: true,
+        }
+    }
+}
+
+impl StageState {
+    /// Writes the stage to `layout.conf` when its arrangement changed. Not
+    /// in the middle of a drag: once, when it ends.
+    pub fn persist(&mut self) {
+        if self.resizing.is_some() || self.moving.is_some() {
+            return;
+        }
+        let text = saved::serialize(&self.layout, &self.isles);
+        if text == self.saved {
+            return;
+        }
+        if let Err(e) = saved::save(&self.layout, &self.isles) {
+            log::warn!("cannot save the stage: {e}");
+        }
+        self.saved = text;
+    }
+}
+
+/// The stage on a first run: the player and its queue, two lenses, the
+/// visualizer and the lyrics.
+fn first_stage() -> (Layout, Vec<Isle>) {
+    {
         use IsleKind::*;
         let isles: Vec<Isle> = [NowPlaying, Queue, Albums, Tracks, Visualizer, Lyrics]
             .into_iter()
@@ -211,21 +257,7 @@ impl Default for StageState {
                 },
             ],
         };
-        StageState {
-            next_id: isles.len() as u32 + 1,
-            layout,
-            isles,
-            expanded: None,
-            floating: None,
-            size: None,
-            origin: (0., 0.),
-            resizing: None,
-            moving: None,
-            lyric_heights: None,
-            adding: false,
-            query: String::new(),
-            animate: true,
-        }
+        (layout, isles)
     }
 }
 

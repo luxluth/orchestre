@@ -34,6 +34,10 @@ impl Id {
         Id::Digest(Digest(md5::compute(data).0))
     }
 
+    pub fn from_digest(bytes: [u8; 16]) -> Id {
+        Id::Digest(Digest(bytes))
+    }
+
     pub fn digest(&self) -> Option<md5::Digest> {
         match self {
             Id::Digest(Digest(data)) => Some(md5::Digest(data.clone())),
