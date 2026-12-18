@@ -1,27 +1,25 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use mtk::{
-    AlignItems, BoxShadow, Color, Edges, JustifyContent, Lens, ObjectFit, Overflow, PageTransition,
-    PointerEvents, PositionStrategy, Size, Style, SvgData, TextStyle, TransitionProperty,
-    ViewStyleExt,
+    AlignItems, BoxShadow, Color, Edges, Lens, ObjectFit, Overflow, PageTransition, PointerEvents,
+    PositionStrategy, Size, Style, SvgData, TextStyle, TransitionProperty, ViewStyleExt,
     animation::{Curve, Keyframes, Spring},
     clr,
-    layout::types::{Length, LengthEdges},
+    layout::types::Length,
     rgba, router, switch,
     text_property::{Alignment, FontWeight},
     ui::{
         EventKind, View, ViewEventExt,
         morph::morphable,
-        widgets::{async_image, column, container, row, spacer, svg, text},
+        widgets::{async_image, container, row, spacer, svg, text},
     },
 };
 
 use crate::{
-    fonts::Font::{InterVariable, Iosevka},
+    fonts::Font::InterVariable,
     icons,
     orchestra::{Orchestra, audio::PlayerSnapshot, track::Id},
-    pages::{Theme, TimeFormat},
-    widgets::scrubber::scrubber,
+    pages::Theme,
 };
 
 #[derive(Lens, Clone, Debug, Default)]
@@ -30,12 +28,8 @@ pub struct PlayerState {
     pub snapshot: Option<PlayerSnapshot>,
     /// Position in the current track, refreshed by the player's ticks.
     pub elapsed: Duration,
-    pub expanded: bool,
-    /// The full view's content is fading out, before it collapses.
-    pub closing: bool,
     /// Position under the pointer while the timeline is dragged.
     pub scrub: Option<Duration>,
-    /// Size of the window: the full view is laid out in proportion to it.
     /// The pointer is over the mini player, which shows its buttons.
     pub mini_hover: bool,
 }
@@ -45,7 +39,6 @@ pub enum PlayerView {
     /// Nothing loaded: no player on screen.
     Hidden,
     Mini,
-    Expanded,
 }
 
 impl PlayerState {
@@ -54,10 +47,9 @@ impl PlayerState {
     }
 
     pub fn view(&self) -> PlayerView {
-        match (self.song_id(), self.expanded) {
-            (None, _) => PlayerView::Hidden,
-            (Some(_), false) => PlayerView::Mini,
-            (Some(_), true) => PlayerView::Expanded,
+        match self.song_id() {
+            None => PlayerView::Hidden,
+            Some(_) => PlayerView::Mini,
         }
     }
 
@@ -70,11 +62,8 @@ impl PlayerState {
 
 #[derive(Clone, Debug)]
 pub enum PlayerUiMsg {
+    /// The pill was clicked: the app brings the Now playing isle up.
     Expand,
-    /// Fades the full view's content out, then collapses it ([`CLOSE_FADE`]
-    /// later, with [`PlayerUiMsg::Collapsed`]).
-    Collapse,
-    Collapsed,
     TogglePlay,
     Next,
     Previous,
@@ -221,19 +210,10 @@ const TRANSITION_MS: f32 = 650.;
 const LANDED_MS: f64 = TRANSITION_MS as f64;
 const REVEAL_MS: f64 = 220.;
 
-/// How long the full view's content takes to fade out before it collapses,
-/// so it does not linger over the page once its background has flown away.
-pub const CLOSE_FADE: Duration = Duration::from_millis(90);
-/// Room to leave at the end of a scrolling page so its last line can scroll
-/// clear of the mini player: the pill's height and its margin from the
-/// window's edge, plus a gap.
-pub const MINI_CLEARANCE: f32 = 44. + 20. + 20.;
-
 /// Content that does not fly: it stays hidden while the flights (which pass
-/// over it) are under way, then fades in, and it fades out on `closing`.
+/// over it) are under way, then fades in.
 fn reveal(
     view: impl View<PlayerState, Message = PlayerUiMsg>,
-    closing: bool,
     style: Style,
 ) -> impl View<PlayerState, Message = PlayerUiMsg> {
     // A keyframe's style stands for the node's whole style while it plays and
@@ -248,11 +228,7 @@ fn reveal(
         .duration_ms(LANDED_MS + REVEAL_MS)
         .curve(Curve::ease_out());
     container((view,))
-        .style(style.opacity(if closing { 0. } else { 1. }).transition(
-            TransitionProperty::Opacity,
-            CLOSE_FADE.as_millis() as f64,
-            Curve::ease_out(),
-        ))
+        .style(style.opacity(1.))
         .animate_keyframes(entrance)
 }
 
@@ -370,7 +346,6 @@ fn mini(
                 .corner_radius(RADIUS)
                 .overflow(Overflow::Hidden),
         ),
-        false,
         fill_layer(Style::new()),
     );
 
@@ -418,7 +393,6 @@ fn mini(
                 .transition(TransitionProperty::Width, 420., Curve::spring(FLIGHT))
                 .transition(TransitionProperty::Opacity, 200., Curve::ease_out()),
         ),
-        false,
         Style::new(),
     );
 
@@ -466,200 +440,6 @@ fn mini(
     )
 }
 
-fn expanded(
-    state: &PlayerState,
-    np: NowPlaying,
-) -> impl View<PlayerState, Message = PlayerUiMsg> + use<> {
-    // The left column's width; the column ends a quarter of its width short
-    // of the middle, and the cover, timeline and title sit centered on it.
-    // Every length below follows it, resolved by the layout against the
-    // window.
-    let col: Length = (Length::Vw(0.30).min(Length::Vh(0.52)) * 1.14).into();
-    let of_col = |k: f32| col.clone() * k;
-    let left: Length = (Length::Vw(0.5) - of_col(1.25)).max(32.).into();
-    let top: Length = (Length::Vh(0.5) - of_col(0.625)).max(24.).into();
-    let radius = Length::Vh(0.02);
-
-    // On the dominant color, like the album page; the controls over the
-    // cover stay white on its dimmed art.
-    let fg = np.fg;
-    let white = clr!(white);
-    let total = np.duration.as_secs_f32().max(1.0);
-    let volume = state.snapshot.as_ref().map_or(1.0, |s| s.volume);
-
-    let time = |d: Duration, alignment: Alignment| {
-        text(&d.format_into_2_digit_seconds_multiple_part()).style(
-            Style::new()
-                .width(Size::px(44.))
-                .flex_shrink(0.)
-                .set_text_style(
-                    TextStyle::new()
-                        .font_size(13.)
-                        .font_family(Iosevka.name())
-                        .alignment(alignment)
-                        .color(fg.with_alpha(180)),
-                ),
-        )
-    };
-
-    // Shown over the cover while the pointer is on it; the cover dims under.
-    let controls = container((
-        row((
-            button(
-                icon(icons::SKIP_BACK, white, of_col(0.09)),
-                PlayerUiMsg::Previous,
-            ),
-            button(
-                icon(play_pause_icon(state), white, of_col(0.15)),
-                PlayerUiMsg::TogglePlay,
-            ),
-            button(
-                icon(icons::SKIP_FORWARD, white, of_col(0.09)),
-                PlayerUiMsg::Next,
-            ),
-        ))
-        .style(
-            Style::new()
-                .gap(of_col(0.12))
-                .align_items(AlignItems::Center),
-        ),
-        row((
-            icon(volume_icon(volume), white.with_alpha(200), Length::Px(16.)),
-            scrubber(volume)
-                .thickness(5., 8.)
-                .colors(white, white.with_alpha(60))
-                .on_scrub(PlayerUiMsg::SetVolume)
-                .on_seek(PlayerUiMsg::SetVolume),
-        ))
-        .style(
-            Style::new()
-                .position(
-                    PositionStrategy::absolute()
-                        .left(of_col(0.22))
-                        .bottom(of_col(0.06)),
-                )
-                .width(Size::Length(of_col(0.56)))
-                .gap(10.)
-                .align_items(AlignItems::Center),
-        ),
-    ))
-    .style(
-        fill_layer(Style::new())
-            .corner_radius(radius.clone())
-            .bg_color(rgba!(0, 0, 0, 100))
-            .align_items(AlignItems::Center)
-            .justify_content(JustifyContent::Center)
-            .opacity(0.)
-            .on_hover(|s| s.opacity(1.))
-            .transition(TransitionProperty::Opacity, 220., Curve::ease_in_out()),
-    );
-
-    let closing = state.closing;
-    let timeline = row((
-        time(state.scrub.unwrap_or(state.elapsed), Alignment::End),
-        scrubber(progress(state, &np))
-            .thickness(Length::Vh(0.017).max(8.), Length::Vh(0.023).max(11.))
-            .colors(fg, fg.with_alpha(50))
-            .on_scrub(move |at| PlayerUiMsg::Scrub(at * total))
-            .on_seek(move |at| PlayerUiMsg::Seek(at * total)),
-        time(np.duration, Alignment::Start),
-    ))
-    .style(
-        Style::new()
-            .width(Size::Fill)
-            .gap(10.)
-            .align_items(AlignItems::Center)
-            .padding(LengthEdges::all(0.).top(of_col(0.045)).bottom(of_col(0.03))),
-    );
-
-    let metadata = column((
-        title_text(
-            &np.title,
-            30.,
-            FontWeight::BLACK,
-            fg,
-            Alignment::Center,
-            Size::Fill,
-        ),
-        reveal(
-            text(&np.artists).style(
-                Style::new().width(Size::Fill).set_text_style(
-                    TextStyle::new()
-                        .font_size(20.)
-                        .font_family(InterVariable.name())
-                        .alignment(Alignment::Center)
-                        .color(fg.with_alpha(180))
-                        .wrap(false),
-                ),
-            ),
-            closing,
-            Style::new().width(Size::Fill),
-        ),
-    ))
-    .style(
-        Style::new()
-            .width(Size::Fill)
-            .gap(4.)
-            .overflow(Overflow::Hidden),
-    );
-
-    let now_bar = column((
-        container((cover_art(&np, col.clone(), radius, true), controls)).style(
-            Style::new()
-                .width(Size::Length(col.clone()))
-                .height(Size::Length(col.clone())),
-        ),
-        reveal(timeline, closing, Style::new().width(Size::Fill)),
-        metadata,
-    ))
-    .style(
-        Style::new()
-            .position(PositionStrategy::absolute().left(left).top(top))
-            .width(Size::Length(col.clone())),
-    );
-
-    // Reserved for lyrics, the queue, the visualizer and the up-next notice.
-    let stage = spacer().style(
-        Style::new()
-            .position(
-                PositionStrategy::absolute()
-                    .left(Length::Vw(0.5) + of_col(0.25))
-                    .top(0.),
-            )
-            .width(Size::Length(
-                (Length::Vw(0.5) - of_col(0.25)).max(0.).into(),
-            ))
-            .height(Size::percent(1.)),
-    );
-
-    let collapse = button(
-        svg(SvgData::from_str(icons::CHEVRON_DOWN).unwrap())
-            .color(fg)
-            .stroke_width(2.5)
-            .fit(ObjectFit::Contain)
-            .style(Style::new().width(Size::px(28.)).height(Size::px(28.))),
-        PlayerUiMsg::Collapse,
-    );
-    let collapse = reveal(
-        collapse,
-        closing,
-        Style::new().position(PositionStrategy::absolute().top(20.).left(24.)),
-    );
-
-    container((
-        surface(Style::new().bg_color(np.bg)),
-        now_bar,
-        stage,
-        collapse,
-    ))
-    .style(
-        Style::new()
-            .width(Size::percent(1.))
-            .height(Size::percent(1.))
-            .pointer_events(PointerEvents::Auto),
-    )
-}
-
 /// The player layer: a full-window, pointer-transparent container to stack
 /// above the pages. Without `mini_shown`, the mini player stays hidden: the
 /// page shows the track itself.
@@ -679,7 +459,6 @@ pub fn render(
     let page = switch! {
         match (view, np) {
             (PlayerView::Mini, Some(np)) => mini(state, np, theme),
-            (PlayerView::Expanded, Some(np)) => expanded(state, np),
             _ => spacer(),
         }
     };

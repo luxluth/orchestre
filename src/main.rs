@@ -1,5 +1,4 @@
 use std::{
-    collections::HashSet,
     sync::{Arc, atomic::AtomicU64, mpsc::Sender},
     time::{Duration, Instant},
 };
@@ -11,7 +10,7 @@ mod pages;
 mod widgets;
 
 use mtk::{
-    Lens, Motion, PageTransition, Size, Style, ViewStyleExt,
+    Lens, PageTransition, Size, Style, ViewStyleExt,
     command::Command,
     switch,
     ui::{BoxedViewExt, View, ViewAdaptExt, ViewEventExt, router, widgets::container},
@@ -25,13 +24,11 @@ use crate::{
         config::Config,
         lyrics::Lyrics,
         mu_thread::{Mu, MuCommand, OrchestraMsg},
-        track::{Album, Id, IdKey, Song},
+        track::{Album, Id, Song},
     },
     pages::{
         Theme,
-        album::{AlbumMsg, AlbumState},
         landing::{LandingMsg, LandingState},
-        library::{FilterTag, LibraryMsg, LibraryState, Order, SortMetric},
         player::{PlayerState, PlayerUiMsg},
         stage::{IsleKind, StageMsg, StageState, isles::StageData},
     },
@@ -41,8 +38,6 @@ use crate::{
 pub enum AppMsg {
     Orchestra(OrchestraMsg),
     Landing(LandingMsg),
-    Library(LibraryMsg),
-    AlbumPage(AlbumMsg),
     Player(PlayerMsg),
     PlayerUi(PlayerUiMsg),
     Stage(StageMsg),
@@ -67,8 +62,6 @@ impl From<PlayerMsg> for AppMsg {
 #[derive(PartialEq, Clone, Copy)]
 enum Page {
     Landing,
-    Library,
-    Album,
     Stage,
 }
 
@@ -80,8 +73,10 @@ pub struct Supervisor {
     pub progress: Duration,
     pub progress_raw: Arc<AtomicU64>,
     pub landing: LandingState,
-    pub library: LibraryState,
-    pub album_page: AlbumState,
+    /// Every song, newest first, and every album, by name: the order the
+    /// stage's lenses start from.
+    pub songs: Arc<Vec<Id>>,
+    pub albums: Arc<Vec<Id>>,
     pub player: PlayerState,
     pub stage: StageState,
     /// The current track's lyrics, loaded when it starts, and the track
@@ -100,64 +95,22 @@ pub struct Supervisor {
     pub orchestra: Option<Arc<Orchestra>>,
 }
 
-fn sort_albums(state: &mut Supervisor) {
+/// Lists the library's songs and albums in the order the stage starts from.
+fn list_library(state: &mut Supervisor) {
     let Some(orch) = state.orchestra.as_ref() else {
         return;
     };
-    let filter = state.library.active_filter;
-
-    let mut albums: Vec<&Album> = orch.collection.albums.values().collect();
-    albums.sort_by(|a, b| {
-        let ordering = match filter.metric {
-            SortMetric::ByDate => a.date.cmp(&b.date),
-            SortMetric::ByTitle => a
-                .name
-                .chars()
-                .map(|c| c.to_ascii_lowercase())
-                .cmp(b.name.chars().map(|c| c.to_ascii_lowercase())),
-        };
-
-        match filter.order {
-            Order::Asc => ordering,
-            Order::Desc => ordering.reverse(),
-        }
-    });
-
-    state.library.sorted_albums = Arc::new(albums.iter().map(|a| a.id).collect::<Vec<Id>>());
-}
-
-fn sort_songs(state: &mut Supervisor) {
-    let Some(orch) = state.orchestra.as_ref() else {
-        return;
-    };
-    let filter = state.library.active_filter;
-
     let mut songs: Vec<&Song> = orch.collection.songs.values().collect();
     songs.sort_by(|a, b| {
-        let ordering = match filter.metric {
-            SortMetric::ByDate => a
-                .created_at
-                .cmp(&b.created_at)
-                .then_with(|| a.title.cmp(&b.title)),
-            SortMetric::ByTitle => a
-                .title
-                .chars()
-                .map(|c| c.to_ascii_lowercase())
-                .cmp(b.title.chars().map(|c| c.to_ascii_lowercase())),
-        };
-
-        match filter.order {
-            Order::Asc => ordering,
-            Order::Desc => ordering.reverse(),
-        }
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| a.title.cmp(&b.title))
     });
-
-    state.library.sorted_songs = Arc::new(songs.iter().map(|s| s.id).collect::<Vec<Id>>());
+    let mut albums: Vec<&Album> = orch.collection.albums.values().collect();
+    albums.sort_by_cached_key(|a| a.name.to_lowercase());
+    state.songs = Arc::new(songs.iter().map(|s| s.id).collect());
+    state.albums = Arc::new(albums.iter().map(|a| a.id).collect());
 }
-
-/// How long the cursor must rest on an album before the side panel shows
-/// it. Rows crossed on the way to the panel never get there.
-const HOVER_DELAY: Duration = Duration::from_millis(120);
 
 fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
     match msg {
@@ -201,40 +154,10 @@ fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
         return sync_lyrics(state, replan);
     }
     if let AppMsg::Escape = msg {
-        if state.player.expanded {
-            return update(state, AppMsg::PlayerUi(PlayerUiMsg::Collapse));
-        }
-        match state.current_page {
-            Page::Stage if state.stage.can_dismiss() => state.stage.update(StageMsg::Dismiss),
-            Page::Album => state.current_page = Page::Library,
-            Page::Library if !state.library.search.is_empty() => {
-                state.library.search.clear();
-                run_search(state);
-            }
-            Page::Landing | Page::Library | Page::Stage => {}
+        if state.current_page == Page::Stage && state.stage.can_dismiss() {
+            state.stage.update(StageMsg::Dismiss);
         }
         return None;
-    }
-    if let AppMsg::Library(LibraryMsg::HoverAlbum(id)) = msg {
-        if state.library.hovered_album == Some(id) {
-            state.library.pending_album = None;
-            return None;
-        }
-        state.library.pending_album = Some(id);
-        return Some(Command::perform_async(
-            async { std::thread::sleep(HOVER_DELAY) },
-            move |()| AppMsg::Library(LibraryMsg::SettleAlbumHover(id)),
-        ));
-    }
-    if let AppMsg::PlayerUi(PlayerUiMsg::Collapse) = msg {
-        if !state.player.expanded || state.player.closing {
-            return None;
-        }
-        state.player.closing = true;
-        return Some(Command::perform_async(
-            async { std::thread::sleep(pages::player::CLOSE_FADE) },
-            |()| AppMsg::PlayerUi(PlayerUiMsg::Collapsed),
-        ));
     }
     apply(state, msg);
     None
@@ -288,94 +211,6 @@ fn sync_lyrics(state: &mut Supervisor, replan: bool) -> Option<Command<AppMsg>> 
     ))
 }
 
-/// Fills the library's search results from its query, best match first:
-/// a song for its title, its album or its artist; an album for its name, an
-/// artist on it, or one of its song titles. Artists' songs and albums follow
-/// the current sort.
-fn run_search(state: &mut Supervisor) {
-    let Some(orch) = state.orchestra.as_ref() else {
-        return;
-    };
-    let library = &mut state.library;
-    let query = library.search.trim();
-    if query.is_empty() {
-        library.found_songs = None;
-        library.found_albums = None;
-        return;
-    }
-
-    let mut songs = Vec::new();
-    let mut albums = Vec::new();
-    let mut seen_songs = HashSet::new();
-    let mut seen_albums = HashSet::new();
-    let mut add_song = |id: Id| {
-        if seen_songs.insert(id) {
-            songs.push(id);
-        }
-    };
-    let mut add_album = |id: Id| {
-        if seen_albums.insert(id) {
-            albums.push(id);
-        }
-    };
-
-    for (keys, _) in orch.search_index().search(query, 50) {
-        for key in keys {
-            match *key {
-                IdKey::SongTitle(id) => {
-                    add_song(id);
-                    if let Some(album) = orch.get_song(&id).and_then(|s| s.album) {
-                        add_album(album);
-                    }
-                }
-                IdKey::AlbumName(id) => {
-                    add_album(id);
-                    if let Some(album) = orch.get_album(&id) {
-                        album.songs.iter().copied().for_each(&mut add_song);
-                    }
-                }
-                IdKey::ArtistName(id) => {
-                    for song_id in library.sorted_songs.iter().copied() {
-                        let Some(song) = orch.get_song(&song_id) else {
-                            continue;
-                        };
-                        if song.artists.contains(&id) {
-                            add_song(song_id);
-                        }
-                    }
-                    for album_id in library.sorted_albums.iter().copied() {
-                        let Some(album) = orch.get_album(&album_id) else {
-                            continue;
-                        };
-                        let by_artist = album.artist == Some(id)
-                            || album
-                                .songs
-                                .iter()
-                                .any(|s| orch.get_song(s).is_some_and(|s| s.artists.contains(&id)));
-                        if by_artist {
-                            add_album(album_id);
-                        }
-                    }
-                }
-                IdKey::Unknown => {}
-            }
-        }
-    }
-
-    library.found_songs = Some(Arc::new(songs));
-    library.found_albums = Some(Arc::new(albums));
-}
-
-/// Replaces the playback queue with `ids` and starts playback.
-fn play_queue(mp_sx: &Sender<GlobalPlayerCmd>, ids: Vec<Id>) {
-    if ids.is_empty() {
-        return;
-    }
-    let _ = mp_sx.send(GlobalPlayerCmd::ClearQueue);
-    let _ = mp_sx.send(GlobalPlayerCmd::EnqueueMany(ids));
-    let _ = mp_sx.send(GlobalPlayerCmd::Play);
-}
-
 fn apply(state: &mut Supervisor, msg: AppMsg) {
     match msg {
         AppMsg::Orchestra(omsg) => match omsg {
@@ -386,32 +221,8 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 state.landing.log = None;
                 state.landing.is_indexing = true;
                 state.orchestra = Some(orch.clone());
-                sort_songs(state);
-                sort_albums(state);
-                run_search(state);
-
-                // `Ready` also arrives when the library changes under a
-                // running UI (startup rescan): drop ids that no longer exist
-                // and only leave the current page if it has to.
-                let library = &mut state.library;
-                if library
-                    .hovered_song
-                    .is_some_and(|id| orch.get_song(&id).is_none())
-                {
-                    library.hovered_song = None;
-                }
-                if library
-                    .hovered_album
-                    .is_some_and(|id| orch.get_album(&id).is_none())
-                {
-                    library.hovered_album = None;
-                }
-                let album_gone = orch.get_album(&state.album_page.album_id).is_none();
-                match state.current_page {
-                    Page::Landing => state.current_page = Page::Stage,
-                    Page::Album if album_gone => state.current_page = Page::Library,
-                    Page::Library | Page::Album | Page::Stage => {}
-                }
+                list_library(state);
+                state.current_page = Page::Stage;
             }
             OrchestraMsg::NeedIndexing => {
                 state.landing.is_indexing = false;
@@ -466,118 +277,6 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 let _ = state.mu_sx.send(MuCommand::PickFolder);
             }
         },
-        AppMsg::Library(msg) => match msg {
-            LibraryMsg::Search(query) => {
-                state.library.search = query;
-                state.library.list_run_offset = 0.0;
-                run_search(state);
-            }
-            LibraryMsg::HoverSong(id) => {
-                state.library.hovered_song = Some(id);
-            }
-            // Goes through `update()` for the hover delay.
-            LibraryMsg::HoverAlbum(_) => {}
-            LibraryMsg::HoverAlbumQuit(id) => {
-                // Left before the delay ran out: never show it. A row entered
-                // meanwhile has already replaced `pending_album`.
-                if state.library.pending_album == Some(id) {
-                    state.library.pending_album = None;
-                }
-            }
-            LibraryMsg::SettleAlbumHover(id) => {
-                if state.library.pending_album == Some(id) {
-                    state.library.pending_album = None;
-                    state.library.hovered_album = Some(id);
-                }
-            }
-            LibraryMsg::SetFilterTag(filter_tag) => {
-                state.library.active_filter.tag = filter_tag;
-                state.library.list_run_offset = 0.0;
-                match filter_tag {
-                    FilterTag::Songs => sort_songs(state),
-                    FilterTag::Albums => sort_albums(state),
-                    FilterTag::Artists => {}
-                }
-            }
-            LibraryMsg::SetFilterOrder(order) => {
-                state.library.active_filter.order = order;
-                match state.library.active_filter.tag {
-                    FilterTag::Songs => sort_songs(state),
-                    FilterTag::Albums => sort_albums(state),
-                    FilterTag::Artists => {}
-                }
-            }
-            LibraryMsg::SetSortMetric(sort_metric) => {
-                state.library.active_filter.metric = sort_metric;
-                match state.library.active_filter.tag {
-                    FilterTag::Songs => sort_songs(state),
-                    FilterTag::Albums => sort_albums(state),
-                    FilterTag::Artists => {}
-                }
-            }
-            LibraryMsg::ClickArtist(artist_id, _) | LibraryMsg::OpenArtist(artist_id) => {
-                if let Some(orch) = &state.orchestra {
-                    println!("{:?}", orch.get_artist(&artist_id));
-                }
-            }
-            LibraryMsg::ClickAlbum(album_id) => {
-                state.album_page = AlbumState {
-                    album_id,
-                    hovered_song_id: None,
-                };
-                state.current_page = Page::Album;
-            }
-            LibraryMsg::SetListRunOffset(offset) => {
-                state.library.list_run_offset = offset;
-            }
-            LibraryMsg::Play(id) => {
-                play_queue(&state.mp_sx, vec![id]);
-            }
-        },
-
-        AppMsg::AlbumPage(msg) => match msg {
-            AlbumMsg::GotoLibrary => {
-                state.current_page = Page::Library;
-            }
-            AlbumMsg::ClickArtist(artist_id, _) => {
-                if let Some(orch) = &state.orchestra {
-                    println!("{:?}", orch.get_artist(&artist_id));
-                }
-            }
-            AlbumMsg::HoverSong(id) => {
-                state.album_page.hovered_song_id = Some(id);
-            }
-            AlbumMsg::HoverSongQuit => {
-                state.album_page.hovered_song_id = None;
-            }
-            AlbumMsg::PlaySong(id) => {
-                let ids = state
-                    .orchestra
-                    .as_ref()
-                    .and_then(|orch| {
-                        orch.get_album(&state.album_page.album_id)
-                            .map(|a| (orch, a))
-                    })
-                    .map(|(orch, album)| {
-                        let songs = pages::album::sorted_songs(album, orch);
-                        let start = songs.iter().position(|s| s.id == id).unwrap_or(0);
-                        songs[start..].iter().map(|s| s.id).collect::<Vec<_>>()
-                    })
-                    .unwrap_or_else(|| vec![id]);
-                play_queue(&state.mp_sx, ids);
-            }
-            AlbumMsg::PlayAlbum => {
-                if let Some(orch) = &state.orchestra
-                    && let Some(album) = orch.get_album(&state.album_page.album_id)
-                {
-                    let ids = pages::album::sorted_songs(album, orch)
-                        .into_iter()
-                        .map(|s| s.id)
-                        .collect();
-                    play_queue(&state.mp_sx, ids);
-                }
-            }
-        },
         AppMsg::Player(player_msg) => match player_msg {
             PlayerMsg::Tick(duration) => {
                 state.progress = duration;
@@ -586,10 +285,6 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
             PlayerMsg::State(snapshot) => {
                 state.progress = snapshot.elapsed;
                 state.player.elapsed = snapshot.elapsed;
-                if snapshot.song_id.is_none() {
-                    state.player.expanded = false;
-                    state.player.closing = false;
-                }
                 state.player.snapshot = Some(snapshot);
             }
         },
@@ -601,24 +296,10 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 let _ = state.mp_sx.send(cmd);
             };
             match msg {
-                // On the stage, the pill brings back the Now playing isle,
-                // grown, instead of the full view.
-                PlayerUiMsg::Expand if state.current_page == Page::Stage => {
+                // The pill brings the Now playing isle back, grown.
+                PlayerUiMsg::Expand => {
                     state.player.mini_hover = false;
                     state.stage.update(StageMsg::Summon(IsleKind::NowPlaying));
-                }
-                PlayerUiMsg::Expand => {
-                    state.player.expanded = true;
-                    // The pointer is on the full view now; the pill comes
-                    // back closed.
-                    state.player.mini_hover = false;
-                    state.player.closing = false;
-                }
-                // Starts the fade in `update`; `Collapsed` ends it.
-                PlayerUiMsg::Collapse => {}
-                PlayerUiMsg::Collapsed => {
-                    state.player.expanded = false;
-                    state.player.closing = false;
                 }
                 PlayerUiMsg::TogglePlay => send(GlobalPlayerCmd::TogglePlayPause),
                 PlayerUiMsg::Next => send(GlobalPlayerCmd::Next),
@@ -683,33 +364,16 @@ fn app(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> {
 }
 
 fn pages(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> {
-    router(state.current_page, render_page(state)).transition_spec(|from, to| match from {
-        Page::Landing => PageTransition::fade().duration_ms(220.0),
-        Page::Library => match to {
-            Page::Album => {
-                PageTransition::asymmetric(Motion::slide_in_bottom(), Motion::stationary())
-                    .duration_ms(220.0)
-            }
-            _ => PageTransition::fade().duration_ms(220.0),
-        },
-        Page::Album => PageTransition::asymmetric(Motion::fade_in(), Motion::slide_out_bottom())
-            .duration_ms(220.0),
-        Page::Stage => PageTransition::fade().duration_ms(220.0),
-    })
+    router(state.current_page, render_page(state))
+        .transition_spec(|_, _| PageTransition::fade().duration_ms(220.0))
 }
 
 fn render_page(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> {
-    // Library and album pages need a library; without one, show the landing.
+    // The stage needs a library; without one, show the landing.
     // Each page is boxed: inline, their view types are so large that a debug
     // build overflows the main thread's stack moving them around.
     switch! {
         match (state.current_page, state.orchestra.as_ref()) {
-            (Page::Library, Some(orch)) => pages::library::render(&state.library, orch, state.theme)
-                .adapt(Supervisor::library, AppMsg::Library).boxed(),
-
-            (Page::Album, Some(orch)) => pages::album::render(&state.album_page, orch, state.theme)
-                .adapt(Supervisor::album_page, AppMsg::AlbumPage).boxed(),
-
             (Page::Stage, Some(orch)) => pages::stage::render(
                 &state.stage,
                 &StageData {
@@ -717,8 +381,8 @@ fn render_page(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + 
                     player: &state.player,
                     lyrics: state.lyrics.as_deref(),
                     lyric_line: state.lyric_line,
-                    songs: state.library.sorted_songs.clone(),
-                    albums: state.library.sorted_albums.clone(),
+                    songs: state.songs.clone(),
+                    albums: state.albums.clone(),
                 },
                 state.theme,
             )
@@ -746,8 +410,8 @@ fn main() {
         progress_raw: Arc::new(AtomicU64::new(0)),
         current_page: Page::Landing,
         landing: LandingState::default(),
-        library: LibraryState::default(),
-        album_page: AlbumState::default(),
+        songs: Arc::default(),
+        albums: Arc::default(),
         player: PlayerState::default(),
         stage: StageState::default(),
         lyrics: None,
@@ -755,7 +419,7 @@ fn main() {
         lyric_line: None,
         lyric_timer: 0,
         reported_at: Instant::now(),
-        theme: Theme::Dark,
+        theme: Theme::Light,
         orchestra: None,
     };
 

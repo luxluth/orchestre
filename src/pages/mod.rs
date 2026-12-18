@@ -2,23 +2,14 @@ use std::time::Duration;
 
 use mtk::{Color, Style, clr, hsl, text_property::FontWeight};
 
-use crate::{fonts::Font::InterVariable, orchestra::track::Id};
+use crate::fonts::Font::InterVariable;
 
-pub mod album;
 pub mod landing;
-pub mod library;
 pub mod player;
 pub mod stage;
 
-/// Height of the bar at the top of the library and album pages, so their
-/// back button, title and controls sit at the same place.
+/// Height of the stage's top bar.
 pub const BAR_HEIGHT: f32 = 44.;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ArtistLink {
-    Separator,
-    Link(Id),
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Theme {
@@ -41,7 +32,6 @@ impl Theme {
     colored!(bg, clr!(0x181818FF), clr!(white));
     colored!(fg, clr!(white), clr!(black));
     colored!(border, clr!(0x222222FF), clr!(0xe8e8e8FF));
-    colored!(border_accent, clr!(0x2a2a2aFF), clr!(0xf0f0f0FF));
     // Behind the isles, a step darker than them.
     colored!(stage, clr!(0x101010FF), clr!(0xF0F0F0FF));
     // Where a moved isle will land.

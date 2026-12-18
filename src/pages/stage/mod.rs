@@ -20,7 +20,7 @@ use mtk::{
         DragPhase, EventKind, Motion, View, ViewAdaptExt, ViewEventExt, ViewStyleExt,
         keyed::{keyed, keyed_sequence},
         presence,
-        widgets::{column, container, input_text, row, spacer, svg, text},
+        widgets::{column, container, input_text, os_draggable, row, spacer, svg, text},
     },
 };
 
@@ -961,8 +961,29 @@ fn add_menu(state: &StageState, theme: Theme) -> impl View<StageState, Message =
     )
 }
 
-fn top_bar(state: &StageState, theme: Theme) -> impl View<StageState, Message = StageMsg> + use<> {
+/// The bar above the stage: the name and the library's size, the search
+/// field and the add menu. Its empty parts move the window, and a double
+/// click on them maximizes it.
+fn top_bar(
+    state: &StageState,
+    data: &StageData,
+    theme: Theme,
+) -> impl View<StageState, Message = StageMsg> + use<> {
     let fg = theme.fg();
+    let orch = data.orchestra;
+    let length = data
+        .songs
+        .iter()
+        .filter_map(|id| orch.get_song(id))
+        .map(|s| s.duration)
+        .sum();
+    let totals = [
+        isles::plural(data.songs.len(), "track"),
+        isles::plural(data.albums.len(), "album"),
+        isles::plural(orch.collection.artists.len(), "artist"),
+        isles::minutes(length),
+    ]
+    .join(" · ");
     let add = row((
         icon(icons::PLUS, fg, 14.),
         text("Add").style(Style::new().set_text_style(label(13., FontWeight::MEDIUM, fg))),
@@ -1001,24 +1022,36 @@ fn top_bar(state: &StageState, theme: Theme) -> impl View<StageState, Message = 
         )
         .adapt(StageState::query, StageMsg::Search);
 
-    row((
-        text("orchestre").style(Style::new().set_text_style(label(15., FontWeight::BOLD, fg))),
-        spacer().style(Style::new().width(Size::Fill)),
-        search,
-        spacer().style(Style::new().width(Size::Fill)),
-        add,
-    ))
-    .style(
-        Style::new()
-            .width(Size::Fill)
-            .height(Size::px(BAR_HEIGHT))
-            .flex_shrink(0.)
-            .align_items(AlignItems::Center)
-            .padding(
-                Edges::all(0.)
-                    .left(PAD + GAP / 2. + 4.)
-                    .right(PAD + GAP / 2.),
+    os_draggable(
+        row((
+            text("orchestre").style(Style::new().set_text_style(label(15., FontWeight::BOLD, fg))),
+            text(&totals).style(
+                Style::new().set_text_style(
+                    TextStyle::new()
+                        .font_size(11.)
+                        .font_family(Iosevka.name())
+                        .color(fg.with_alpha(120))
+                        .wrap(false),
+                ),
             ),
+            spacer().style(Style::new().width(Size::Fill)),
+            search,
+            spacer().style(Style::new().width(Size::Fill)),
+            add,
+        ))
+        .style(
+            Style::new()
+                .width(Size::Fill)
+                .height(Size::px(BAR_HEIGHT))
+                .flex_shrink(0.)
+                .gap(12.)
+                .align_items(AlignItems::Center)
+                .padding(
+                    Edges::all(0.)
+                        .left(PAD + GAP / 2. + 4.)
+                        .right(PAD + GAP / 2.),
+                ),
+        ),
     )
 }
 
@@ -1108,7 +1141,11 @@ pub fn render(
         .exit(Motion::fade_out())
         .duration_ms(160.);
 
-    container((column((top_bar(state, theme), stage)).style(fill()), menu)).style(
+    container((
+        column((top_bar(state, data, theme), stage)).style(fill()),
+        menu,
+    ))
+    .style(
         Style::new()
             .width(Size::percent(1.))
             .height(Size::percent(1.))

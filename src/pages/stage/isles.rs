@@ -1168,7 +1168,7 @@ fn link(
         .on_event(EventKind::Click, move |_| Some(msg.clone()))
 }
 
-fn minutes(total: std::time::Duration) -> String {
+pub(super) fn minutes(total: std::time::Duration) -> String {
     let m = total.as_secs().div_ceil(60);
     if m >= 60 {
         format!("{} h {:02} min", m / 60, m % 60)
@@ -1177,7 +1177,7 @@ fn minutes(total: std::time::Duration) -> String {
     }
 }
 
-fn plural(n: usize, one: &str) -> String {
+pub(super) fn plural(n: usize, one: &str) -> String {
     if n == 1 {
         format!("1 {one}")
     } else {
@@ -1423,7 +1423,7 @@ fn album_body(id: Id, room: Room, data: &StageData) -> Body {
     let Some(album) = orch.get_album(&id) else {
         return note("Album not found", None, fg);
     };
-    let songs = crate::pages::album::sorted_songs(album, orch);
+    let songs = album_songs(album, orch);
     let ids: Arc<Vec<Id>> = Arc::new(songs.iter().map(|s| s.id).collect());
     let total = songs.iter().map(|s| s.duration).sum();
     let (path, tint) = album_art(Some(album), orch, fg);
@@ -1785,4 +1785,15 @@ fn artist_body(id: Id, room: Room, data: &StageData) -> Body {
     .scrollbar(scrollbar(fg))
     .style(Style::new().width(Size::Fill).height(Size::Fill))
     .boxed()
+}
+
+/// An album's songs in their order on the record: disc, then track.
+pub fn album_songs<'a>(album: &Album, orchestra: &'a Orchestra) -> Vec<&'a Song> {
+    let mut songs: Vec<&Song> = album
+        .songs
+        .iter()
+        .filter_map(|id| orchestra.get_song(id))
+        .collect();
+    songs.sort_by_key(|s| (s.disc, s.track));
+    songs
 }
