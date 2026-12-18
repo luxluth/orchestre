@@ -52,12 +52,32 @@ pub fn song_id(path: &Path) -> Id {
     Id::from_bytes(path.as_os_str().as_encoded_bytes())
 }
 
+/// What two spellings of one name have in common: tags write the same
+/// artist as "Tory Lanez" on one file and "TORY LANEZ" on the next.
+fn name_key(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
 pub fn artist_id(name: &str) -> Id {
-    Id::from_bytes(format!("artist\0{name}"))
+    Id::from_bytes(format!("artist\0{}", name_key(name)))
 }
 
 pub fn album_id(name: &str, album_artist: &str) -> Id {
-    Id::from_bytes(format!("album\0{name}\0{album_artist}"))
+    Id::from_bytes(format!(
+        "album\0{}\0{}",
+        name_key(name),
+        name_key(album_artist)
+    ))
+}
+
+/// Of two spellings of a name, the one to show: mixed case over all caps or
+/// all lowercase, which tags often use for shouting or laziness.
+fn better_spelling(current: &str, other: &str) -> bool {
+    let mixed = |s: &str| s.chars().any(char::is_uppercase) && s.chars().any(char::is_lowercase);
+    mixed(other) && !mixed(current)
 }
 
 /// Builds a fresh collection from every audio file under `roots`. Folders may
@@ -466,14 +486,21 @@ impl Builder {
 
     fn artist(&mut self, name: &str) -> Id {
         let id = artist_id(name);
-        if !self.collection.artists.contains_key(&id) {
-            self.collection.artists.insert(
-                id,
-                Artist {
+        match self.collection.artists.get_mut(&id) {
+            Some(artist) => {
+                if better_spelling(&artist.name, name) {
+                    artist.name = name.to_string();
+                }
+            }
+            None => {
+                self.collection.artists.insert(
                     id,
-                    name: name.to_string(),
-                },
-            );
+                    Artist {
+                        id,
+                        name: name.to_string(),
+                    },
+                );
+            }
         }
         id
     }
@@ -528,6 +555,9 @@ impl Builder {
         }
 
         let album = self.collection.albums.get_mut(&id).unwrap();
+        if better_spelling(&album.name, name) {
+            album.name = name.to_string();
+        }
         album.songs.push(song);
         album.genres.extend(meta.genres.iter().cloned());
         album.date = album.date.or(meta.date);
@@ -732,8 +762,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn spellings_prefer_mixed_case() {
+        assert!(better_spelling("TORY LANEZ", "Tory Lanez"));
+        assert!(better_spelling("tory lanez", "Tory Lanez"));
+        assert!(!better_spelling("Tory Lanez", "TORY LANEZ"));
+        // Names written in capitals on purpose stay as they are.
+        assert!(!better_spelling("ABBA", "ABBA"));
+    }
+
+    #[test]
     fn ids_are_stable() {
         assert_eq!(artist_id("Björk"), artist_id("Björk"));
+        assert_eq!(artist_id("Tory Lanez"), artist_id("TORY  LANEZ"));
+        assert_eq!(
+            album_id("I LIKE", "Tory Lanez"),
+            album_id("I Like", "TORY LANEZ")
+        );
         assert_ne!(artist_id("a"), artist_id("b"));
         assert_ne!(album_id("ab", "c"), album_id("a", "bc"));
         assert_eq!(

@@ -1025,7 +1025,12 @@ fn artists_body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
         orch.get_artist(id)
             .map_or(String::new(), |a| a.name.clone())
     };
-    artists.sort_by_cached_key(|(id, _)| name(id).to_lowercase());
+    // A total order: the counts come out of a fresh hash map, in a new order
+    // each render, and names tying here would swap places at every tick.
+    artists.sort_by_cached_key(|(id, _)| {
+        let n = name(id);
+        (n.to_lowercase(), n, format!("{id:?}"))
+    });
 
     if by == 1 {
         let rows = keyed_sequence(artists.iter().map(|(id, n)| {
