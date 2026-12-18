@@ -20,7 +20,9 @@ use mtk::{
         DragPhase, EventKind, Motion, View, ViewAdaptExt, ViewEventExt, ViewStyleExt,
         keyed::{keyed, keyed_sequence},
         presence,
-        widgets::{column, container, input_text, os_draggable, row, spacer, svg, text},
+        widgets::{
+            action_buttons, column, container, input_text, os_draggable, row, spacer, svg, text,
+        },
     },
 };
 
@@ -1050,6 +1052,7 @@ fn top_bar(
             spacer().style(Style::new().width(Size::Fill)),
             isles::volume(data.player, fg),
             add,
+            action_buttons().dominant_color(fg),
         ))
         .style(
             Style::new()

@@ -13,7 +13,10 @@ use mtk::{
     Lens, PageTransition, Size, Style, ViewStyleExt,
     command::Command,
     switch,
-    ui::{BoxedViewExt, View, ViewAdaptExt, ViewEventExt, router, widgets::container},
+    ui::{
+        BoxedViewExt, OsDraggableExt, View, ViewAdaptExt, ViewEventExt, router,
+        widgets::{container, csd_frame},
+    },
     windowing::{Window, WindowAttributes},
 };
 
@@ -352,7 +355,7 @@ fn app(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> {
             .adapt(Supervisor::player, AppMsg::PlayerUi)
     });
 
-    container((pages(state), player))
+    let content = container((pages(state), player))
         .style(
             Style::new()
                 .width(Size::percent(1.))
@@ -360,7 +363,14 @@ fn app(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> {
         )
         // The one Escape handler: pages and the player each had their own,
         // and one press reached both.
-        .on_global_key_down(|_, k| k.is_escape().then_some(AppMsg::Escape))
+        .on_global_key_down(|_, k| k.is_escape().then_some(AppMsg::Escape));
+
+    // The window draws its own frame: rounded, with a hairline edge, and
+    // resizable from every side. The stage's top bar is its title bar.
+    csd_frame(content)
+        .corner_radius(12.)
+        .border(1., state.theme.slot_edge())
+        .bg_color(state.theme.stage())
 }
 
 fn pages(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> {
@@ -388,8 +398,11 @@ fn render_page(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + 
             )
             .adapt(Supervisor::stage, AppMsg::Stage).boxed(),
 
+            // No title bar there: the whole page moves the window.
             _ => pages::landing::render(&state.landing, state.theme)
-                .adapt(Supervisor::landing, AppMsg::Landing).boxed(),
+                .adapt(Supervisor::landing, AppMsg::Landing)
+                .os_draggable()
+                .boxed(),
         }
     }
 }
@@ -397,7 +410,7 @@ fn render_page(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + 
 fn main() {
     let _ = env_logger::try_init();
 
-    let (width, height) = (600, 600);
+    let (width, height) = (1200, 780);
 
     let mu = Mu::new();
     let (music_player, mp_sx) = MusicPlayer::new();
@@ -445,6 +458,7 @@ fn main() {
             .with_size((width, height).into())
             .with_app_id("orchestre")
             .with_min_size(Some((970, 630).into()))
-            .with_resizable(true),
+            .with_resizable(true)
+            .with_csd(true),
     );
 }

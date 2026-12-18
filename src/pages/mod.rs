@@ -22,7 +22,7 @@ pub enum Theme {
 
 macro_rules! colored {
     ($name:ident, $dark:expr, $light:expr) => {
-        fn $name(&self) -> Color {
+        pub(crate) fn $name(&self) -> Color {
             match self {
                 Theme::Dark => $dark,
                 Theme::Light => $light,
