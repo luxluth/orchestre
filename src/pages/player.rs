@@ -113,15 +113,13 @@ pub fn now_playing(state: &PlayerState, orchestra: &Orchestra) -> Option<NowPlay
         .collect::<Vec<_>>()
         .join(", ");
 
-    let (bg, fg) = cover
+    // Always white on the cover's color: the color is darkened until white
+    // reads on it.
+    let bg = cover
         .swatches
         .first()
-        .map_or((clr!(0x181818FF), clr!(white)), |s| {
-            (
-                s.to_color(),
-                s.to_color().get_tinted_contrast_text(4.5, 0.12),
-            )
-        });
+        .map_or(clr!(0x181818FF), |s| under_white(s.to_color()));
+    let fg = clr!(white);
 
     let codec = song
         .file_path
@@ -480,4 +478,41 @@ pub fn render(
                 .z_index(10)
                 .pointer_events(PointerEvents::None),
         )
+}
+
+/// `color`, darkened just enough for white text to read on it (WCAG AA,
+/// 4.5:1). Only the lightness drops, in OKLCH, so the hue stays the cover's.
+pub fn under_white(color: Color) -> Color {
+    let white = clr!(white);
+    let (mut l, c, h, a) = color.to_oklch();
+    let mut out = color;
+    while out.contrast_ratio(&white) < 4.5 && l > 0. {
+        l = (l - 0.02).max(0.);
+        out = Color::from_oklch(l, c, h, a);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn white_reads_on_every_cover_color() {
+        for color in [
+            clr!(white),
+            clr!(0xF2D14BFF),
+            clr!(0x7FD3FFFF),
+            clr!(0xE0457BFF),
+            clr!(0x101010FF),
+        ] {
+            let bg = under_white(color);
+            assert!(
+                bg.contrast_ratio(&clr!(white)) >= 4.5,
+                "{color:?} -> {bg:?}"
+            );
+        }
+        // A color dark enough already is kept as it is.
+        assert_eq!(under_white(clr!(0x101010FF)), clr!(0x101010FF));
+    }
 }

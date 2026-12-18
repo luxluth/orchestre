@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use mtk::{
-    AlignItems, Color, Edges, JustifyContent, ObjectFit, Overflow, ScrollbarStyle, Size, Style,
-    SvgData, TextStyle, TransitionProperty,
+    AlignItems, BoxShadow, Color, Edges, JustifyContent, ObjectFit, Overflow, ScrollbarStyle, Size,
+    Style, SvgData, TextStyle, TransitionProperty,
     animation::Curve,
     text_property::{Alignment, FontWeight},
     ui::{
@@ -322,6 +322,9 @@ fn credits(
     .style(Style::new().width(Size::Fill).gap(3.).flex_shrink(0.))
 }
 
+/// The cover, lifted off the isle: a hairline edge keeps a pale cover from
+/// melting into a pale isle, and a soft shadow, growing with it, sets it
+/// above.
 fn cover(np: &NowPlaying, side: f32) -> impl View<StageState, Message = StageMsg> + use<> {
     async_image(np.cover.clone()).fit(ObjectFit::Cover).style(
         Style::new()
@@ -329,7 +332,13 @@ fn cover(np: &NowPlaying, side: f32) -> impl View<StageState, Message = StageMsg
             .height(Size::px(side))
             .flex_shrink(0.)
             .corner_radius((side * 0.05).clamp(6., 14.))
-            .bg_color(np.bg),
+            .bg_color(np.bg)
+            .border(1., mtk::rgba!(128, 128, 128, 56))
+            .box_shadow(
+                BoxShadow::drop(mtk::rgba!(0, 0, 0, 90))
+                    .offset(0., (side * 0.03).clamp(3., 12.))
+                    .blur((side * 0.1).clamp(10., 40.)),
+            ),
     )
 }
 
