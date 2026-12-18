@@ -9,6 +9,10 @@ pub mod landing;
 pub mod library;
 pub mod player;
 
+/// Height of the bar at the top of the library and album pages, so their
+/// back button, title and controls sit at the same place.
+pub const BAR_HEIGHT: f32 = 44.;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ArtistLink {
     Separator,

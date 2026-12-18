@@ -309,9 +309,45 @@ pub fn render(
         ..Default::default()
     };
 
+    let back = row((
+        svg_display!(
+            SvgData::from_str(icons::CHEVRON_LEFT).unwrap(),
+            main_fg,
+            22,
+            2.5
+        ),
+        text("Library").style(
+            Style::new().set_text_style(
+                TextStyle::new()
+                    .font_size(15.)
+                    .font_weight(FontWeight::BOLD)
+                    .font_family(InterVariable.name())
+                    .color(main_fg),
+            ),
+        ),
+    ))
+    .style(
+        Style::new()
+            .gap(2.)
+            .padding(Edges::all(0.).right(10.))
+            .align_items(AlignItems::Center)
+            .opacity(0.75)
+            .on_hover(|s| s.opacity(1.))
+            .on_active(|s| s.scale(0.96))
+            .transition(TransitionProperty::Opacity, 150., Curve::ease_in_out()),
+    )
+    .on_event(EventKind::Click, |_| Some(AlbumMsg::GotoLibrary));
+
     column((
-        row((
-            column((
+        column((
+            row((back,)).style(
+                Style::new()
+                    .width(Size::Fill)
+                    .height(Size::px(super::BAR_HEIGHT))
+                    .padding(Edges::lr(24.))
+                    .align_items(AlignItems::Center),
+            ),
+            row((column((
                 text(&album.name).style(
                     Style::new()
                         .width(Size::Fill)
@@ -329,29 +365,14 @@ pub fn render(
                 ),
                 text("ALBUM").style(Style::new().apply(theme.subtitle(Some(main_fg)))),
             ))
-            .style(Style::new().width(Size::Fill).height(Size::Fit)),
-            svg_display!(
-                SvgData::from_str(icons::CHEVRON_DOWN).unwrap(),
-                main_fg,
-                38,
-                2.
-            )
-            .style(
-                Style::new()
-                    .opacity(0.7)
-                    .on_hover(|s| s.opacity(1.))
-                    .on_active(|s| s.scale(0.9))
-                    .transition(TransitionProperty::Opacity, 150., Curve::ease_in_out()),
-            )
-            .on_event(EventKind::Click, |_| Some(AlbumMsg::GotoLibrary)),
+            .style(Style::new().width(Size::Fill).height(Size::Fit)),))
+            .style(Style::new().width(Size::Fill).padding(Edges::lr(30.))),
         ))
         .style(
             Style::new()
                 .width(Size::Fill)
-                .gap(10.)
-                .padding(Edges::lr(30.).top(20.))
-                // .align_items(AlignItems::Center)
-                .justify_content(JustifyContent::SpaceBetween),
+                .gap(4.)
+                .padding(Edges::all(0.).top(20.)),
         ),
         scroll_view(
             column((
@@ -439,7 +460,7 @@ pub fn render(
                     .gap(40.)
                     .width(Size::Fill)
                     .height(Size::Fit)
-                    .padding(Edges::all(0.).bottom(50.)),
+                    .padding(Edges::all(0.).bottom(super::player::MINI_CLEARANCE)),
             ),
         )
         .axis(ScrollAxis::Vertical)
@@ -453,11 +474,4 @@ pub fn render(
             .height(Size::Fill)
             .gap(28.),
     )
-    .on_global_key_down(|_, k| {
-        if k.is_escape() {
-            Some(AlbumMsg::GotoLibrary)
-        } else {
-            None
-        }
-    })
 }

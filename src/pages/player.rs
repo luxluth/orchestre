@@ -199,6 +199,10 @@ const REVEAL_MS: f64 = 220.;
 /// How long the full view's content takes to fade out before it collapses,
 /// so it does not linger over the page once its background has flown away.
 pub const CLOSE_FADE: Duration = Duration::from_millis(90);
+/// Room to leave at the end of a scrolling page so its last line can scroll
+/// clear of the mini player: the pill's height and its margin from the
+/// window's edge, plus a gap.
+pub const MINI_CLEARANCE: f32 = 44. + 20. + 20.;
 
 /// Content that does not fly: it stays hidden while the flights (which pass
 /// over it) are under way, then fades in, and it fades out on `closing`.
@@ -629,7 +633,6 @@ fn expanded(
             .height(Size::percent(1.))
             .pointer_events(PointerEvents::Auto),
     )
-    .on_global_key_down(|_, k| k.is_escape().then_some(PlayerUiMsg::Collapse))
 }
 
 /// The player layer: a full-window, pointer-transparent container to stack

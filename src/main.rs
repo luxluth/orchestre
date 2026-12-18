@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     sync::{Arc, atomic::AtomicU64, mpsc::Sender},
     time::Duration,
 };
@@ -13,7 +14,7 @@ use mtk::{
     Lens, Motion, PageTransition, Size, Style, ViewStyleExt,
     command::Command,
     switch,
-    ui::{View, ViewAdaptExt, router, widgets::container},
+    ui::{View, ViewAdaptExt, ViewEventExt, router, widgets::container},
     windowing::{Window, WindowAttributes},
 };
 
@@ -23,7 +24,7 @@ use crate::{
         audio::{GlobalPlayerCmd, MusicPlayer, PlayerMsg},
         config::Config,
         mu_thread::{Mu, MuCommand, OrchestraMsg},
-        track::{Album, Id, Song},
+        track::{Album, Id, IdKey, Song},
     },
     pages::{
         Theme,
@@ -42,6 +43,8 @@ pub enum AppMsg {
     AlbumPage(AlbumMsg),
     Player(PlayerMsg),
     PlayerUi(PlayerUiMsg),
+    /// Escape, from anywhere: closes the innermost thing open.
+    Escape,
 }
 
 impl From<OrchestraMsg> for AppMsg {
@@ -138,6 +141,20 @@ fn sort_songs(state: &mut Supervisor) {
 const HOVER_DELAY: Duration = Duration::from_millis(120);
 
 fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
+    if let AppMsg::Escape = msg {
+        if state.player.expanded {
+            return update(state, AppMsg::PlayerUi(PlayerUiMsg::Collapse));
+        }
+        match state.current_page {
+            Page::Album => state.current_page = Page::Library,
+            Page::Library if !state.library.search.is_empty() => {
+                state.library.search.clear();
+                run_search(state);
+            }
+            Page::Landing | Page::Library => {}
+        }
+        return None;
+    }
     if let AppMsg::Library(LibraryMsg::HoverAlbum(id)) = msg {
         if state.library.hovered_album == Some(id) {
             state.library.pending_album = None;
@@ -163,6 +180,84 @@ fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
     None
 }
 
+/// Fills the library's search results from its query, best match first:
+/// a song for its title, its album or its artist; an album for its name, an
+/// artist on it, or one of its song titles. Artists' songs and albums follow
+/// the current sort.
+fn run_search(state: &mut Supervisor) {
+    let Some(orch) = state.orchestra.as_ref() else {
+        return;
+    };
+    let library = &mut state.library;
+    let query = library.search.trim();
+    if query.is_empty() {
+        library.found_songs = None;
+        library.found_albums = None;
+        return;
+    }
+
+    let mut songs = Vec::new();
+    let mut albums = Vec::new();
+    let mut seen_songs = HashSet::new();
+    let mut seen_albums = HashSet::new();
+    let mut add_song = |id: Id| {
+        if seen_songs.insert(id) {
+            songs.push(id);
+        }
+    };
+    let mut add_album = |id: Id| {
+        if seen_albums.insert(id) {
+            albums.push(id);
+        }
+    };
+
+    for (keys, _) in orch.search_index().search(query, 50) {
+        for key in keys {
+            match *key {
+                IdKey::SongTitle(id) => {
+                    add_song(id);
+                    if let Some(album) = orch.get_song(&id).and_then(|s| s.album) {
+                        add_album(album);
+                    }
+                }
+                IdKey::AlbumName(id) => {
+                    add_album(id);
+                    if let Some(album) = orch.get_album(&id) {
+                        album.songs.iter().copied().for_each(&mut add_song);
+                    }
+                }
+                IdKey::ArtistName(id) => {
+                    for song_id in library.sorted_songs.iter().copied() {
+                        let Some(song) = orch.get_song(&song_id) else {
+                            continue;
+                        };
+                        if song.artists.contains(&id) {
+                            add_song(song_id);
+                        }
+                    }
+                    for album_id in library.sorted_albums.iter().copied() {
+                        let Some(album) = orch.get_album(&album_id) else {
+                            continue;
+                        };
+                        let by_artist = album.artist == Some(id)
+                            || album
+                                .songs
+                                .iter()
+                                .any(|s| orch.get_song(s).is_some_and(|s| s.artists.contains(&id)));
+                        if by_artist {
+                            add_album(album_id);
+                        }
+                    }
+                }
+                IdKey::Unknown => {}
+            }
+        }
+    }
+
+    library.found_songs = Some(Arc::new(songs));
+    library.found_albums = Some(Arc::new(albums));
+}
+
 /// Replaces the playback queue with `ids` and starts playback.
 fn play_queue(mp_sx: &Sender<GlobalPlayerCmd>, ids: Vec<Id>) {
     if ids.is_empty() {
@@ -185,6 +280,7 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 state.orchestra = Some(orch.clone());
                 sort_songs(state);
                 sort_albums(state);
+                run_search(state);
 
                 // `Ready` also arrives when the library changes under a
                 // running UI (startup rescan): drop ids that no longer exist
@@ -263,6 +359,11 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
             }
         },
         AppMsg::Library(msg) => match msg {
+            LibraryMsg::Search(query) => {
+                state.library.search = query;
+                state.library.list_run_offset = 0.0;
+                run_search(state);
+            }
             LibraryMsg::HoverSong(id) => {
                 state.library.hovered_song = Some(id);
             }
@@ -384,6 +485,8 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 state.player.snapshot = Some(snapshot);
             }
         },
+        // Handled in `update`.
+        AppMsg::Escape => {}
         AppMsg::PlayerUi(msg) => {
             let send = |cmd| {
                 let _ = state.mp_sx.send(cmd);
@@ -435,11 +538,15 @@ fn app(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> {
             .adapt(Supervisor::player, AppMsg::PlayerUi)
     });
 
-    container((pages(state), player)).style(
-        Style::new()
-            .width(Size::percent(1.))
-            .height(Size::percent(1.)),
-    )
+    container((pages(state), player))
+        .style(
+            Style::new()
+                .width(Size::percent(1.))
+                .height(Size::percent(1.)),
+        )
+        // The one Escape handler: pages and the player each had their own,
+        // and one press reached both.
+        .on_global_key_down(|_, k| k.is_escape().then_some(AppMsg::Escape))
 }
 
 fn pages(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> {

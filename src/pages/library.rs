@@ -8,10 +8,10 @@ use mtk::{
     clr, presence, switch,
     text_property::{Alignment, FontStyle, FontWeight},
     ui::{
-        EventKind, View, ViewEventExt, ViewStyleExt,
+        EventKind, View, ViewAdaptExt, ViewEventExt, ViewStyleExt,
         keyed::{keyed, keyed_sequence},
         widgets::{
-            SpanGeometry, async_image, column, container, rich_text, row, svg, text,
+            SpanGeometry, async_image, column, container, input_text, rich_text, row, svg, text,
             virtual_list_count,
         },
     },
@@ -46,10 +46,17 @@ pub struct LibraryState {
     pub sorted_songs: Arc<Vec<Id>>,
     /// Album ids in display order, from the same library the page renders.
     pub sorted_albums: Arc<Vec<Id>>,
+    /// What is typed in the search field.
+    pub search: String,
+    /// Matches for `search`, best first, shown instead of the sorted lists
+    /// while it is not empty.
+    pub found_songs: Option<Arc<Vec<Id>>>,
+    pub found_albums: Option<Arc<Vec<Id>>>,
 }
 
 #[derive(Clone, Debug)]
 pub enum LibraryMsg {
+    Search(String),
     HoverSong(Id),
     SetFilterTag(FilterTag),
     SetFilterOrder(Order),
@@ -283,8 +290,10 @@ fn get_artist_links(
     (artist_names, artistlinks_spans)
 }
 
-pub fn page_filter(
+/// The page's bar: title, tabs, search and sort, in one line.
+fn top_bar(
     state: &LibraryState,
+    song_count: usize,
     theme: Theme,
 ) -> impl View<LibraryState, Message = LibraryMsg> + use<> {
     let filters: Vec<_> = vec![FilterTag::Songs, FilterTag::Albums, FilterTag::Artists]
@@ -294,7 +303,7 @@ pub fn page_filter(
             text(&f.name().to_uppercase())
                 .style(
                     Style::new()
-                        .padding(Edges::symmetric(18., 4.5))
+                        .padding(Edges::symmetric(14., 4.5))
                         .corner_radius(40.)
                         .bg_color(if state.active_filter.tag == *f {
                             clr!(ll_blue)
@@ -321,9 +330,54 @@ pub fn page_filter(
         })
         .collect();
 
+    let title = text("Library").style(
+        Style::new().flex_shrink(0.).set_text_style(
+            TextStyle::new()
+                .font_size(26.)
+                .font_weight(FontWeight::BLACK)
+                .font_family(InterVariable.name())
+                .color(clr!(ll_blue))
+                .wrap(false),
+        ),
+    );
+
+    let search = input_text()
+        .placeholder(if song_count == 1 {
+            "Search 1 song".to_string()
+        } else {
+            format!("Search {song_count} songs")
+        })
+        .style(
+            Style::new()
+                .width(Size::Fill)
+                .min_width(140.)
+                .max_width(300.)
+                .height(Size::px(32.))
+                .padding(Edges::symmetric(14., 0.))
+                .corner_radius(40.)
+                .bg_color(clr!(ll_blue).with_alpha(38))
+                .border(1., clr!(ll_blue).with_alpha(0))
+                .overflow(Overflow::Hidden)
+                .set_text_style(
+                    TextStyle::new()
+                        .font_size(14.)
+                        .font_family(InterVariable.name())
+                        .color(theme.fg()),
+                )
+                .on_focus(|s| s.border(1., clr!(ll_blue))),
+        )
+        .adapt(LibraryState::search, LibraryMsg::Search);
+
     row((
-        container(filters).style(Style::new().gap(13.).flex_direction(FlexDirection::Row)),
+        title,
+        container(filters).style(
+            Style::new()
+                .gap(8.)
+                .flex_shrink(0.)
+                .flex_direction(FlexDirection::Row),
+        ),
         row((
+            search,
             row((
                 container((svg_display!(
                     state.active_filter.metric.svg(),
@@ -384,12 +438,20 @@ pub fn page_filter(
                 Some(LibraryMsg::SetFilterOrder(e.active_filter.order.flip()))
             }),
         ))
-        .style(Style::new().gap(6.)),
+        .style(
+            Style::new()
+                .width(Size::Fill)
+                .gap(8.)
+                .align_items(AlignItems::Center)
+                .justify_content(JustifyContent::End),
+        ),
     ))
     .style(
         Style::new()
-            .justify_content(JustifyContent::SpaceBetween)
-            .width(Size::Fill),
+            .width(Size::Fill)
+            .height(Size::px(super::BAR_HEIGHT))
+            .gap(24.)
+            .align_items(AlignItems::Center),
     )
 }
 
@@ -909,9 +971,9 @@ pub fn songs_list(
         ..Default::default()
     };
 
-    virtual_list_count(state.sorted_songs.len(), ITEM_HEIGHT, move |i| {
-        // `songs` was sorted from this very library (both are replaced
-        // together on `Ready`), so every id resolves.
+    virtual_list_count(songs.len(), ITEM_HEIGHT, move |i| {
+        // `songs` was sorted or searched from this very library (all are
+        // replaced together on `Ready`), so every id resolves.
         let song = orch_clone
             .get_song(&songs[i])
             .expect("sorted song ids come from the rendered library");
@@ -938,31 +1000,50 @@ pub fn render(
     theme: Theme,
 ) -> impl View<LibraryState, Message = LibraryMsg> + use<> {
     let song_count = orchestra.collection.songs.len();
-    let songs = state.sorted_songs.clone();
-    let albums = state.sorted_albums.clone();
+    let songs = state
+        .found_songs
+        .clone()
+        .unwrap_or_else(|| state.sorted_songs.clone());
+    let albums = state
+        .found_albums
+        .clone()
+        .unwrap_or_else(|| state.sorted_albums.clone());
+    let nothing_found = match state.active_filter.tag {
+        FilterTag::Songs => state.found_songs.as_ref().is_some_and(|f| f.is_empty()),
+        FilterTag::Albums => state.found_albums.as_ref().is_some_and(|f| f.is_empty()),
+        FilterTag::Artists => false,
+    };
+    // A long query is cut: an unbroken run of letters has nowhere to wrap.
+    let query = state.search.trim();
+    let shown = match query.char_indices().nth(40) {
+        Some((cut, _)) => format!("{}\u{2026}", &query[..cut]),
+        None => query.to_string(),
+    };
+    let no_results = text(&format!("Nothing matches \u{201c}{shown}\u{201d}")).style(
+        Style::new()
+            .width(Size::Fill)
+            .padding(Edges::all(0.).top(12.))
+            .set_text_style(
+                TextStyle::new()
+                    .font_size(14.)
+                    .italic()
+                    .wrap(true)
+                    .color(theme.fg().with_alpha(150))
+                    .font_family(InterVariable.name()),
+            ),
+    );
 
     column((
-        column((
-            text("Library").style(Style::new().apply(theme.heading(None))),
-            text(if song_count > 1 {
-                format!("{} songs", song_count)
-            } else {
-                format!("{} song", song_count)
-            })
-            .style(Style::new().apply(theme.subtitle(None))),
-        )),
+        top_bar(state, song_count, theme),
         row((
-            column((
-                page_filter(state, theme),
-                switch! {
-                    match state.active_filter.tag {
-                        FilterTag::Songs => songs_list(state, orchestra, songs, theme),
-                        FilterTag::Albums => albums_list(state, orchestra, albums, theme),
-                        _ => text("")
-                    }
-
-                },
-            ))
+            column((switch! {
+                match (state.active_filter.tag, nothing_found) {
+                    (_, true) => no_results,
+                    (FilterTag::Songs, _) => songs_list(state, orchestra, songs, theme),
+                    (FilterTag::Albums, _) => albums_list(state, orchestra, albums, theme),
+                    _ => text("")
+                }
+            },))
             .style(
                 Style::new()
                     .height(Size::percent(1.0))
@@ -990,7 +1071,7 @@ pub fn render(
         Style::new()
             .width(Size::Fill)
             .height(Size::Fill)
-            .gap(28.)
+            .gap(16.)
             .padding(Edges::lr(30.).top(20.).right(60.))
             .bg_color(theme.bg()),
     )
