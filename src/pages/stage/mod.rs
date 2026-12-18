@@ -2,15 +2,18 @@
 //!
 //! Each isle keeps its view for as long as it is on the stage; only its
 //! rectangle changes, and it follows the change on a spring. Dragging a seam
-//! between two isles resizes both, a grid unit at a time. An isle can grow
-//! over the whole stage and fold back.
+//! between two isles resizes both, a grid unit at a time. Dragging an isle
+//! by its title moves it: the others make way while it is held, and it drops
+//! into the slot they leave. An isle can grow over the whole stage and fold
+//! back.
 
 pub mod layout;
 
 use mtk::{
-    AlignItems, CursorIcon, Edges, JustifyContent, Lens, ObjectFit, Overflow, PointerEvents,
-    PositionStrategy, Size, Style, SvgData, TextStyle, TransitionProperty,
+    AlignItems, BoxShadow, CursorIcon, Edges, JustifyContent, Lens, ObjectFit, Overflow,
+    PointerEvents, PositionStrategy, Size, Style, SvgData, TextStyle, TransitionProperty,
     animation::{Curve, Keyframes},
+    rgba,
     text_property::FontWeight,
     ui::{
         DragPhase, EventKind, Motion, View, ViewEventExt, ViewStyleExt,
@@ -20,7 +23,7 @@ use mtk::{
     },
 };
 
-use self::layout::{COLS, Cells, Column, Gutter, IsleId, Layout, ROWS, Slot};
+use self::layout::{COLS, Cells, Column, Gutter, IsleId, Layout, ROWS, Side, Slot};
 use crate::{
     fonts::Font::{InterVariable, Iosevka},
     icons,
@@ -36,6 +39,12 @@ const RADIUS: f32 = 14.;
 /// How long an isle takes to reach a new rectangle, on [`FLIGHT`]: mtk fits
 /// the spring to the duration, so it lands at about a third of it.
 const MOVE_MS: f64 = 520.;
+/// How far the pointer must go before a pressed title lifts its isle; a
+/// click or a double click stays a click.
+const LIFT: f32 = 5.;
+/// Over another isle, how close to an edge (in parts of its size) the
+/// pointer must be to drop beside it there; nearer the middle, the two swap.
+const EDGE: f32 = 0.28;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum IsleKind {
@@ -101,8 +110,13 @@ pub struct StageState {
     pub expanded: Option<IsleId>,
     /// The stage's size in pixels, once laid out.
     pub size: Option<(f32, f32)>,
+    /// Where the stage's top-left corner is in the window, to place the
+    /// pointer on it.
+    origin: (f32, f32),
     /// The seam being dragged, and the layout when the drag began.
     resizing: Option<(Gutter, Layout)>,
+    /// The isle being moved by its title.
+    moving: Option<Moving>,
     /// The add menu is open.
     pub adding: bool,
     /// Whether isles spring to their new rectangle. Off for the window's own
@@ -144,7 +158,9 @@ impl Default for StageState {
             isles,
             expanded: None,
             size: None,
+            origin: (0., 0.),
             resizing: None,
+            moving: None,
             adding: false,
             animate: true,
         }
@@ -153,16 +169,31 @@ impl Default for StageState {
 
 #[derive(Clone, Debug)]
 pub enum StageMsg {
-    Resized(f32, f32),
+    /// The stage was laid out at this position in the window, at this size.
+    Resized {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
     /// A seam is dragged; the offset is in pixels from where it was grabbed.
     Seam(Gutter, DragPhase, (f32, f32)),
+    /// An isle is dragged by its title: how far from where it was grabbed,
+    /// and where the pointer is in the window. Only sent once the pointer
+    /// has gone [`LIFT`] pixels.
+    Move {
+        id: IsleId,
+        end: bool,
+        offset: (f32, f32),
+        pointer: (f32, f32),
+    },
     Close(IsleId),
     /// Grows the isle over the stage, or folds it back.
     ToggleExpand(IsleId),
     ToggleAdd,
     Add(IsleKind),
-    /// Escape: closes the add menu, else folds the grown isle back.
-    /// Answers whether there was anything to close.
+    /// Escape: puts back an isle being moved, else closes the add menu,
+    /// else folds the grown isle back.
     Dismiss,
 }
 
@@ -177,7 +208,72 @@ impl StageState {
 
     /// Whether Escape has something to close.
     pub fn can_dismiss(&self) -> bool {
-        self.adding || self.expanded.is_some()
+        self.moving.is_some() || self.adding || self.expanded.is_some()
+    }
+
+    fn rect_of(&self, id: IsleId) -> Option<Px> {
+        let (_, c) = self.layout.cells().into_iter().find(|(i, _)| *i == id)?;
+        Some(isle_px(c, self.cell_size()))
+    }
+
+    /// The isle `id`, held by its title, follows the pointer. Where it lands
+    /// depends only on where the pointer is over the layout it was lifted
+    /// from: near an edge of another isle, beside it there; nearer its
+    /// middle, in its place (the two swap); over its own old place, back
+    /// there. Over a gap, nothing changes.
+    ///
+    /// Testing against the layout on screen instead, which already makes way,
+    /// makes the target move from under the pointer.
+    fn follow(&mut self, id: IsleId, offset: (f32, f32), pointer: (f32, f32)) {
+        if self.moving.as_ref().is_none_or(|m| m.id != id) {
+            let Some(from) = self.rect_of(id) else {
+                return;
+            };
+            self.moving = Some(Moving {
+                id,
+                base: self.layout.clone(),
+                from,
+                offset,
+            });
+        }
+        let m = self.moving.as_mut().unwrap();
+        m.offset = offset;
+        let base = m.base.clone();
+
+        let (px, py) = (pointer.0 - self.origin.0, pointer.1 - self.origin.1);
+        let cell = self.cell_size();
+        let Some((target, r)) = base
+            .cells()
+            .into_iter()
+            .map(|(i, c)| (i, isle_px(c, cell)))
+            .find(|(_, r)| px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h)
+        else {
+            return;
+        };
+        if target == id {
+            self.layout = base;
+            return;
+        }
+        let (u, v) = ((px - r.x) / r.w.max(1.), (py - r.y) / r.h.max(1.));
+        let edges = [
+            (u, Side::Left),
+            (1. - u, Side::Right),
+            (v, Side::Top),
+            (1. - v, Side::Bottom),
+        ];
+        let (near, side) = edges
+            .into_iter()
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap();
+        let mut layout = base;
+        let moved = if near < EDGE {
+            layout.move_to(id, target, side)
+        } else {
+            layout.swap(id, target)
+        };
+        if moved {
+            self.layout = layout;
+        }
     }
 
     fn on_stage(&self, kind: IsleKind) -> bool {
@@ -187,9 +283,25 @@ impl StageState {
     pub fn update(&mut self, msg: StageMsg) {
         self.animate = true;
         match msg {
-            StageMsg::Resized(w, h) => {
+            StageMsg::Resized { x, y, w, h } => {
                 self.animate = self.size.is_none();
                 self.size = Some((w, h));
+                self.origin = (x, y);
+            }
+            StageMsg::Move {
+                id,
+                end,
+                offset,
+                pointer,
+            } => {
+                if self.expanded.is_some() {
+                    return;
+                }
+                self.follow(id, offset, pointer);
+                if end {
+                    // Lands where the others made room.
+                    self.moving = None;
+                }
             }
             StageMsg::Seam(gutter, phase, (dx, dy)) => {
                 if phase == DragPhase::Start {
@@ -244,7 +356,9 @@ impl StageState {
                 }
             }
             StageMsg::Dismiss => {
-                if self.adding {
+                if let Some(m) = self.moving.take() {
+                    self.layout = m.base;
+                } else if self.adding {
                     self.adding = false;
                 } else {
                     self.expanded = None;
@@ -254,8 +368,20 @@ impl StageState {
     }
 }
 
+/// An isle held by its title.
+#[derive(Clone, Debug)]
+struct Moving {
+    id: IsleId,
+    /// The layout when it was lifted: each place it could land is worked
+    /// out from this one, so passing over isles leaves no trace.
+    base: Layout,
+    /// Where it was when lifted, and how far the pointer has taken it.
+    from: Px,
+    offset: (f32, f32),
+}
+
 /// Pixel rectangle, from the stage's top-left corner.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Px {
     x: f32,
     y: f32,
@@ -354,7 +480,14 @@ fn isle_view(
     let cell = state.cell_size();
     let expanded = state.expanded == Some(isle.id);
     let hidden = state.expanded.is_some() && !expanded;
-    let r = if expanded {
+    let lifted = state.moving.as_ref().filter(|m| m.id == isle.id);
+    let r = if let Some(m) = lifted {
+        Px {
+            x: m.from.x + m.offset.0,
+            y: m.from.y + m.offset.1,
+            ..m.from
+        }
+    } else if expanded {
         isle_px(
             Cells {
                 x: 0,
@@ -391,8 +524,27 @@ fn isle_view(
             .width(Size::Fill)
             .height(Size::Fill)
             .gap(8.)
-            .align_items(AlignItems::Center),
+            .align_items(AlignItems::Center)
+            .cursor(if lifted.is_some() {
+                CursorIcon::Grabbing
+            } else {
+                CursorIcon::Grab
+            }),
     )
+    // Silent until the pointer has gone LIFT pixels: a message on the
+    // release that ends a double click would hide that release from
+    // `on_double_click` (see mtk's BUGS.md).
+    .on_drag(move |s: &StageState, d| {
+        let (dx, dy) = d.total_delta;
+        let held = s.moving.as_ref().is_some_and(|m| m.id == isle.id);
+        let far = held || dx.hypot(dy) >= LIFT;
+        (far && d.phase != DragPhase::Start).then_some(StageMsg::Move {
+            id: isle.id,
+            end: d.phase == DragPhase::End,
+            offset: d.total_delta,
+            pointer: d.current_pos,
+        })
+    })
     .on_double_click(move |_, _| Some(StageMsg::ToggleExpand(isle.id)));
 
     let header = row((
@@ -442,14 +594,28 @@ fn isle_view(
         .style(inner)
         .animate_keyframes(entrance);
 
+    // Held, it follows the pointer at once, above the others, with a
+    // shadow; let go, it springs into its slot.
+    let style = placed(r, state.animate && lifted.is_none())
+        .padding(Edges::all(8.).left(14.))
+        .bg_color(theme.bg())
+        .border(1., theme.border())
+        .corner_radius(RADIUS)
+        .overflow(Overflow::Hidden);
+    let style = if lifted.is_some() {
+        style.box_shadow(BoxShadow::new(rgba!(0, 0, 0, 90)).offset(0., 14.).blur(32.))
+    } else {
+        style
+    };
     container((content,)).style(
-        placed(r, state.animate)
-            .padding(Edges::all(8.).left(14.))
-            .bg_color(theme.bg())
-            .border(1., theme.border())
-            .corner_radius(RADIUS)
-            .overflow(Overflow::Hidden)
-            .z_index(if expanded { 2 } else { 1 })
+        style
+            .z_index(if lifted.is_some() {
+                3
+            } else if expanded {
+                2
+            } else {
+                1
+            })
             .opacity(if hidden { 0. } else { 1. })
             .scale(if hidden { 0.97 } else { 1. })
             .pointer_events(if hidden {
@@ -626,11 +792,26 @@ pub fn render(
         Some(keyed(isle.id, isle_view(*isle, c, state, theme)))
     }));
 
-    let seams: Vec<(Gutter, Cells)> = if state.size.is_some() && state.expanded.is_none() {
-        state.layout.gutters()
-    } else {
-        Vec::new()
-    };
+    // Where the held isle will land, under the isles.
+    let slot = state
+        .moving
+        .as_ref()
+        .and_then(|m| state.rect_of(m.id))
+        .map(|r| {
+            spacer::<StageMsg>().style(
+                placed(r, true)
+                    .corner_radius(RADIUS)
+                    .border(1.5, theme.slot_edge())
+                    .bg_color(theme.slot()),
+            )
+        });
+
+    let seams: Vec<(Gutter, Cells)> =
+        if state.size.is_some() && state.expanded.is_none() && state.moving.is_none() {
+            state.layout.gutters()
+        } else {
+            Vec::new()
+        };
     let seams = keyed_sequence(
         seams
             .into_iter()
@@ -638,6 +819,7 @@ pub fn render(
     );
 
     let stage = container((
+        container((slot,)).style(fill().pointer_events(PointerEvents::None)),
         container(isles).style(fill()),
         container(seams).style(fill().pointer_events(PointerEvents::None)),
     ))
@@ -647,7 +829,14 @@ pub fn render(
             .height(Size::Fill)
             .overflow(Overflow::Hidden),
     )
-    .on_resize(|_, c| Some(StageMsg::Resized(c.w, c.h)));
+    .on_resize(|_, c| {
+        Some(StageMsg::Resized {
+            x: c.x,
+            y: c.y,
+            w: c.w,
+            h: c.h,
+        })
+    });
 
     let menu = presence(state.adding, add_menu(state, theme))
         .enter(Motion::fade_in().combined(Motion::scale_in(0.96)))

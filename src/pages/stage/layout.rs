@@ -229,6 +229,34 @@ impl Layout {
         false
     }
 
+    /// Exchanges the places of `a` and `b`, sizes included.
+    pub fn swap(&mut self, a: IsleId, b: IsleId) -> bool {
+        let (Some((ac, as_)), Some((bc, bs))) = (self.find(a), self.find(b)) else {
+            return false;
+        };
+        if a == b {
+            return false;
+        }
+        self.cols[ac].slots[as_].id = b;
+        self.cols[bc].slots[bs].id = a;
+        true
+    }
+
+    /// Takes `id` from its place and puts it on `side` of `target`: its room
+    /// goes to a neighbour, and `target` gives it half of its own. Nothing
+    /// changes when `target` is too small for that.
+    pub fn move_to(&mut self, id: IsleId, target: IsleId, side: Side) -> bool {
+        if id == target || !self.contains(target) {
+            return false;
+        }
+        let mut moved = self.clone();
+        if !moved.remove(id) || !moved.split(target, id, side) {
+            return false;
+        }
+        *self = moved;
+        true
+    }
+
     /// Moves `gutter` by `delta` units, toward the right or the bottom when
     /// positive, as far as both its neighbours keep their minimum size.
     pub fn nudge(&mut self, gutter: Gutter, delta: i32) -> bool {
@@ -400,6 +428,49 @@ mod tests {
         assert_eq!(l.len(), 1 + placed);
         assert!(l.len() <= 12);
         assert!(!l.place(IsleId(99), 1.0));
+    }
+
+    #[test]
+    fn swapping_exchanges_places() {
+        let mut l = sample();
+        assert!(l.swap(A, C));
+        assert_eq!(l.cols[0].slots[0], Slot { id: C, h: 4 });
+        assert_eq!(l.cols[2].slots[0], Slot { id: A, h: 6 });
+        assert!(!l.swap(A, A));
+        assert!(!l.swap(A, IsleId(9)));
+    }
+
+    #[test]
+    fn moving_takes_half_the_target() {
+        let mut l = sample();
+        // D leaves column 0 (A grows back to 6 rows) and goes under B.
+        assert!(l.move_to(D, B, Side::Bottom));
+        assert_eq!(l.cols[0].slots, vec![Slot { id: A, h: 6 }]);
+        assert_eq!(
+            l.cols[1].slots,
+            vec![Slot { id: B, h: 3 }, Slot { id: D, h: 3 }]
+        );
+        assert!(l.is_tiled());
+
+        // C had its column alone: B's column takes its width (4 + 3), then
+        // C goes to its left as a column of its own, with half of it.
+        assert!(!l.move_to(C, A, Side::Left), "A is 5 wide");
+        assert!(l.move_to(C, B, Side::Left));
+        assert_eq!(
+            l.cols.iter().map(|c| c.w).collect::<Vec<_>>(),
+            vec![5, 3, 4]
+        );
+        assert_eq!(l.cols[1].slots, vec![Slot { id: C, h: 6 }]);
+        assert!(l.is_tiled());
+    }
+
+    #[test]
+    fn moving_refuses_a_target_too_small() {
+        let mut l = sample();
+        let before = l.clone();
+        assert!(!l.move_to(A, C, Side::Left), "C is 3 wide");
+        assert!(!l.move_to(A, A, Side::Top));
+        assert_eq!(l, before);
     }
 
     #[test]
