@@ -28,6 +28,9 @@ pub const CHEVRON_LEFT: &str = include_str!("./assets/icons/chevron-left.svg");
 pub const PLUS: &str = include_str!("./assets/icons/plus.svg");
 pub const MAXIMIZE: &str = include_str!("./assets/icons/maximize-2.svg");
 pub const MINIMIZE: &str = include_str!("./assets/icons/minimize-2.svg");
+pub const SHUFFLE: &str = include_str!("./assets/icons/shuffle.svg");
+pub const REPEAT: &str = include_str!("./assets/icons/repeat.svg");
+pub const REPEAT_ONE: &str = include_str!("./assets/icons/repeat-1.svg");
 
 #[macro_export]
 macro_rules! svg_display {

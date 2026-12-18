@@ -7,11 +7,12 @@
 //! into the slot they leave. An isle can grow over the whole stage and fold
 //! back.
 
+pub mod isles;
 pub mod layout;
 
 use mtk::{
-    AlignItems, BoxShadow, CursorIcon, Edges, JustifyContent, Lens, ObjectFit, Overflow,
-    PointerEvents, PositionStrategy, Size, Style, SvgData, TextStyle, TransitionProperty,
+    AlignItems, BoxShadow, CursorIcon, Edges, Lens, ObjectFit, Overflow, PointerEvents,
+    PositionStrategy, Size, Style, SvgData, TextStyle, TransitionProperty,
     animation::{Curve, Keyframes},
     rgba,
     text_property::FontWeight,
@@ -23,11 +24,16 @@ use mtk::{
     },
 };
 
+use self::isles::{Room, StageData};
 use self::layout::{COLS, Cells, Column, Gutter, IsleId, Layout, ROWS, Side, Slot};
 use crate::{
     fonts::Font::{InterVariable, Iosevka},
     icons,
-    pages::{BAR_HEIGHT, Theme, player::FLIGHT},
+    orchestra::track::Id,
+    pages::{
+        BAR_HEIGHT, Theme,
+        player::{FLIGHT, PlayerUiMsg},
+    },
 };
 
 /// Room between the stage's edge and the isles, on top of half a gap.
@@ -36,6 +42,15 @@ const PAD: f32 = 10.;
 const GAP: f32 = 10.;
 const SEAM: f32 = GAP + 6.;
 const RADIUS: f32 = 14.;
+/// An isle's padding: the header's buttons sit closer to the corner than the
+/// body is to the edge, which `BODY_RIGHT` makes up.
+const PAD_TOP: f32 = 8.;
+const PAD_LEFT: f32 = 14.;
+const PAD_RIGHT: f32 = 8.;
+const PAD_BOTTOM: f32 = 14.;
+const BODY_RIGHT: f32 = 6.;
+const HEADER_H: f32 = 24.;
+const HEADER_GAP: f32 = 6.;
 /// How long an isle takes to reach a new rectangle, on [`FLIGHT`]: mtk fits
 /// the spring to the duration, so it lands at about a third of it.
 const MOVE_MS: f64 = 520.;
@@ -119,6 +134,9 @@ pub struct StageState {
     moving: Option<Moving>,
     /// The add menu is open.
     pub adding: bool,
+    /// How tall each lyric line of this song is drawn, to scroll the one
+    /// being sung into place.
+    lyric_heights: Option<(Id, Vec<f32>)>,
     /// Whether isles spring to their new rectangle. Off for the window's own
     /// resizing, which they follow at once.
     animate: bool,
@@ -127,7 +145,7 @@ pub struct StageState {
 impl Default for StageState {
     fn default() -> Self {
         use IsleKind::*;
-        let isles: Vec<Isle> = [NowPlaying, Queue, Albums, Visualizer, Lyrics]
+        let isles: Vec<Isle> = [NowPlaying, Queue, Albums, Tracks, Visualizer, Lyrics]
             .into_iter()
             .enumerate()
             .map(|(i, kind)| Isle {
@@ -144,11 +162,11 @@ impl Default for StageState {
                 },
                 Column {
                     w: 4,
-                    slots: vec![Slot { id: id(2), h: 6 }],
+                    slots: vec![Slot { id: id(2), h: 3 }, Slot { id: id(3), h: 3 }],
                 },
                 Column {
                     w: 3,
-                    slots: vec![Slot { id: id(3), h: 3 }, Slot { id: id(4), h: 3 }],
+                    slots: vec![Slot { id: id(4), h: 3 }, Slot { id: id(5), h: 3 }],
                 },
             ],
         };
@@ -161,6 +179,7 @@ impl Default for StageState {
             origin: (0., 0.),
             resizing: None,
             moving: None,
+            lyric_heights: None,
             adding: false,
             animate: true,
         }
@@ -192,6 +211,13 @@ pub enum StageMsg {
     ToggleExpand(IsleId),
     ToggleAdd,
     Add(IsleKind),
+    /// From an isle's controls, for the player.
+    Player(PlayerUiMsg),
+    /// Plays these songs, from the one at this index.
+    PlaySongs(std::sync::Arc<Vec<Id>>, usize),
+    PlayAlbum(Id),
+    /// A lyric line of this song was laid out this tall.
+    LyricHeight(Id, usize, f32),
     /// Escape: puts back an isle being moved, else closes the add menu,
     /// else folds the grown isle back.
     Dismiss,
@@ -276,7 +302,7 @@ impl StageState {
         }
     }
 
-    fn on_stage(&self, kind: IsleKind) -> bool {
+    pub fn on_stage(&self, kind: IsleKind) -> bool {
         self.isles.iter().any(|i| i.kind == kind)
     }
 
@@ -354,6 +380,18 @@ impl StageState {
                     self.adding = false;
                     self.expanded = None;
                 }
+            }
+            // Handled by the app.
+            StageMsg::Player(_) | StageMsg::PlaySongs(..) | StageMsg::PlayAlbum(_) => {}
+            StageMsg::LyricHeight(song, i, h) => {
+                let heights = match &mut self.lyric_heights {
+                    Some((id, heights)) if *id == song => heights,
+                    slot => &mut slot.insert((song, Vec::new())).1,
+                };
+                if heights.len() <= i {
+                    heights.resize(i + 1, 0.);
+                }
+                heights[i] = h;
             }
             StageMsg::Dismiss => {
                 if let Some(m) = self.moving.take() {
@@ -446,16 +484,16 @@ fn icon<Msg: 'static>(
 /// A small square button holding an icon, faint until hovered.
 fn icon_button(
     data: &str,
-    theme: Theme,
+    fg: mtk::Color,
     msg: StageMsg,
 ) -> impl View<StageState, Message = StageMsg> + use<> {
-    container((icon(data, theme.fg(), 14.),))
+    container((icon(data, fg, 14.),))
         .style(
             Style::new()
                 .padding(Edges::all(5.))
                 .corner_radius(7.)
                 .opacity(0.4)
-                .on_hover(|s| s.opacity(1.).bg_color(theme.fg().with_alpha(18)))
+                .on_hover(move |s| s.opacity(1.).bg_color(fg.with_alpha(18)))
                 .on_active(|s| s.scale(0.9))
                 .transition(TransitionProperty::All, 140., Curve::ease_out()),
         )
@@ -475,6 +513,7 @@ fn isle_view(
     isle: Isle,
     cells: Cells,
     state: &StageState,
+    data: &StageData,
     theme: Theme,
 ) -> impl View<StageState, Message = StageMsg> + use<> {
     let cell = state.cell_size();
@@ -500,7 +539,13 @@ fn isle_view(
     } else {
         isle_px(cells, cell)
     };
-    let fg = theme.fg();
+    // Grown over the stage, the player and the lyrics take the cover's
+    // color, as the full player does; on the stage, every isle is plain.
+    let cover = (expanded && matches!(isle.kind, IsleKind::NowPlaying | IsleKind::Lyrics))
+        .then(|| data.now_playing())
+        .flatten()
+        .map(|np| (np.bg, np.fg));
+    let (bg, fg) = cover.unwrap_or((theme.bg(), theme.fg()));
 
     // The title, up to the buttons: double-click it to grow the isle or fold
     // it back.
@@ -555,36 +600,41 @@ fn isle_view(
             } else {
                 icons::MAXIMIZE
             },
-            theme,
+            fg,
             StageMsg::ToggleExpand(isle.id),
         ),
-        icon_button(icons::X, theme, StageMsg::Close(isle.id)),
+        icon_button(icons::X, fg, StageMsg::Close(isle.id)),
     ))
     .style(
         Style::new()
             .width(Size::Fill)
+            .height(Size::px(HEADER_H))
+            .flex_shrink(0.)
             .gap(8.)
             .align_items(AlignItems::Center),
     );
 
-    let body = column((
-        text(isle.kind.blurb()).style(Style::new().set_text_style(label(
-            13.,
-            FontWeight::NORMAL,
-            fg.with_alpha(110),
-        ))),
-    ))
-    .style(
+    // The room left under the header, inside the isle's border and padding.
+    let room = Room {
+        w: (r.w - 2. - PAD_LEFT - PAD_RIGHT - BODY_RIGHT).max(0.),
+        h: (r.h - 2. - PAD_TOP - PAD_BOTTOM - HEADER_H - HEADER_GAP).max(0.),
+        fg,
+        expanded,
+    };
+    let body = container((isles::body(isle.kind, room, state, data),)).style(
         Style::new()
             .width(Size::Fill)
             .height(Size::Fill)
-            .align_items(AlignItems::Center)
-            .justify_content(JustifyContent::Center),
+            .padding(Edges::all(0.).right(BODY_RIGHT))
+            .overflow(Overflow::Hidden),
     );
 
     // Fades in once, when the isle comes on the stage. A keyframe's style
     // stands for the node's whole style, so each carries the layout.
-    let inner = Style::new().width(Size::Fill).height(Size::Fill).gap(4.);
+    let inner = Style::new()
+        .width(Size::Fill)
+        .height(Size::Fill)
+        .gap(HEADER_GAP);
     let entrance = Keyframes::new()
         .keyframe(0.0, inner.clone().opacity(0.).scale(0.97))
         .keyframe(1.0, inner.clone().opacity(1.).scale(1.))
@@ -597,9 +647,14 @@ fn isle_view(
     // Held, it follows the pointer at once, above the others, with a
     // shadow; let go, it springs into its slot.
     let style = placed(r, state.animate && lifted.is_none())
-        .padding(Edges::all(8.).left(14.))
-        .bg_color(theme.bg())
-        .border(1., theme.border())
+        .padding(
+            Edges::all(PAD_TOP)
+                .left(PAD_LEFT)
+                .right(PAD_RIGHT)
+                .bottom(PAD_BOTTOM),
+        )
+        .bg_color(bg)
+        .border(1., if cover.is_some() { bg } else { theme.border() })
         .corner_radius(RADIUS)
         .overflow(Overflow::Hidden);
     let style = if lifted.is_some() {
@@ -772,6 +827,7 @@ fn top_bar(state: &StageState, theme: Theme) -> impl View<StageState, Message = 
 
 pub fn render(
     state: &StageState,
+    data: &StageData,
     theme: Theme,
 ) -> impl View<StageState, Message = StageMsg> + use<> {
     let fill = || {
@@ -789,7 +845,7 @@ pub fn render(
     };
     let isles = keyed_sequence(state.isles.iter().filter_map(|isle| {
         let c = cells.iter().find(|(id, _)| *id == isle.id)?.1;
-        Some(keyed(isle.id, isle_view(*isle, c, state, theme)))
+        Some(keyed(isle.id, isle_view(*isle, c, state, data, theme)))
     }));
 
     // Where the held isle will land, under the isles.

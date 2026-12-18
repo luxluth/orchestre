@@ -61,7 +61,7 @@ impl PlayerState {
         }
     }
 
-    fn is_playing(&self) -> bool {
+    pub fn is_playing(&self) -> bool {
         self.snapshot
             .as_ref()
             .is_some_and(|s| s.is_playing && !s.is_paused)
@@ -83,22 +83,28 @@ pub enum PlayerUiMsg {
     /// Seek to this many seconds into the track.
     Seek(f32),
     SetVolume(f32),
+    ToggleShuffle,
+    /// Off, then the track alone, then the whole queue.
+    CycleLoop,
     MiniHover(bool),
 }
 
 /// What the views show about the current track.
-struct NowPlaying {
-    title: String,
-    artists: String,
-    cover: PathBuf,
+pub struct NowPlaying {
+    pub title: String,
+    pub artists: String,
+    pub album: Option<String>,
+    /// Bitrate and format, as `320 kbps · MP3`.
+    pub format: String,
+    pub cover: PathBuf,
     /// The cover's dominant color, the full view's background, and the text
     /// color that reads on it (as on the album page).
-    bg: Color,
-    fg: Color,
-    duration: Duration,
+    pub bg: Color,
+    pub fg: Color,
+    pub duration: Duration,
 }
 
-fn now_playing(state: &PlayerState, orchestra: &Orchestra) -> Option<NowPlaying> {
+pub fn now_playing(state: &PlayerState, orchestra: &Orchestra) -> Option<NowPlaying> {
     let song = orchestra.get_song(&state.song_id()?)?;
     let album = song.album.and_then(|id| orchestra.get_album(&id));
     let cover = album
@@ -124,9 +130,22 @@ fn now_playing(state: &PlayerState, orchestra: &Orchestra) -> Option<NowPlaying>
             )
         });
 
+    let codec = song
+        .file_path
+        .extension()
+        .map(|e| e.to_string_lossy().to_uppercase())
+        .unwrap_or_default();
+    let format = match (song.bitrate, codec.is_empty()) {
+        (0, _) => codec,
+        (kbps, true) => format!("{kbps} kbps"),
+        (kbps, false) => format!("{kbps} kbps · {codec}"),
+    };
+
     Some(NowPlaying {
         title: song.title.clone(),
         artists,
+        album: album.map(|a| a.name.clone()),
+        format,
         cover: cover.get_path(),
         bg,
         fg,
@@ -134,7 +153,7 @@ fn now_playing(state: &PlayerState, orchestra: &Orchestra) -> Option<NowPlaying>
     })
 }
 
-fn progress(state: &PlayerState, np: &NowPlaying) -> f32 {
+pub fn progress(state: &PlayerState, np: &NowPlaying) -> f32 {
     if np.duration.is_zero() {
         0.0
     } else {
@@ -232,7 +251,7 @@ fn reveal(
 }
 
 /// The speaker with as many waves as the volume is loud.
-fn volume_icon(volume: f32) -> &'static str {
+pub fn volume_icon(volume: f32) -> &'static str {
     if volume <= 0.001 {
         icons::VOLUME_0
     } else if volume < 0.5 {
@@ -242,7 +261,7 @@ fn volume_icon(volume: f32) -> &'static str {
     }
 }
 
-fn play_pause_icon(state: &PlayerState) -> &'static str {
+pub fn play_pause_icon(state: &PlayerState) -> &'static str {
     if state.is_playing() {
         icons::PAUSE
     } else {
@@ -636,17 +655,19 @@ fn expanded(
 }
 
 /// The player layer: a full-window, pointer-transparent container to stack
-/// above the pages.
+/// above the pages. Without `mini_shown`, the mini player stays hidden: the
+/// page shows the track itself.
 pub fn render(
     state: &PlayerState,
     orchestra: &Arc<Orchestra>,
     theme: Theme,
+    mini_shown: bool,
 ) -> impl View<PlayerState, Message = PlayerUiMsg> + use<> {
     let np = now_playing(state, orchestra);
-    let view = if np.is_some() {
-        state.view()
-    } else {
-        PlayerView::Hidden
+    let view = match state.view() {
+        _ if np.is_none() => PlayerView::Hidden,
+        PlayerView::Mini if !mini_shown => PlayerView::Hidden,
+        view => view,
     };
 
     let page = switch! {

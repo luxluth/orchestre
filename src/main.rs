@@ -1,7 +1,7 @@
 use std::{
     collections::HashSet,
     sync::{Arc, atomic::AtomicU64, mpsc::Sender},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 mod fonts;
@@ -23,6 +23,7 @@ use crate::{
         Orchestra,
         audio::{GlobalPlayerCmd, MusicPlayer, PlayerMsg},
         config::Config,
+        lyrics::Lyrics,
         mu_thread::{Mu, MuCommand, OrchestraMsg},
         track::{Album, Id, IdKey, Song},
     },
@@ -32,7 +33,7 @@ use crate::{
         landing::{LandingMsg, LandingState},
         library::{FilterTag, LibraryMsg, LibraryState, Order, SortMetric},
         player::{PlayerState, PlayerUiMsg},
-        stage::{StageMsg, StageState},
+        stage::{IsleKind, StageMsg, StageState, isles::StageData},
     },
 };
 
@@ -45,6 +46,8 @@ pub enum AppMsg {
     Player(PlayerMsg),
     PlayerUi(PlayerUiMsg),
     Stage(StageMsg),
+    /// The next lyric line is due: from the timer with this number.
+    LyricsTick(u64),
     /// Escape, from anywhere: closes the innermost thing open.
     Escape,
 }
@@ -81,6 +84,18 @@ pub struct Supervisor {
     pub album_page: AlbumState,
     pub player: PlayerState,
     pub stage: StageState,
+    /// The current track's lyrics, loaded when it starts, and the track
+    /// they were looked for: it may have none.
+    pub lyrics: Option<Arc<Lyrics>>,
+    pub lyrics_song: Option<Id>,
+    /// The lyric line being sung.
+    pub lyric_line: Option<usize>,
+    /// Number of the last timer set for the next lyric line; an older one
+    /// that fires does nothing.
+    pub lyric_timer: u64,
+    /// When `player.elapsed` was last reported, to tell the position
+    /// between the player's reports (every 500 ms).
+    pub reported_at: Instant,
     pub theme: Theme,
     pub orchestra: Option<Arc<Orchestra>>,
 }
@@ -145,6 +160,39 @@ fn sort_songs(state: &mut Supervisor) {
 const HOVER_DELAY: Duration = Duration::from_millis(120);
 
 fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
+    match msg {
+        AppMsg::Stage(StageMsg::Player(msg)) => return update(state, AppMsg::PlayerUi(msg)),
+        AppMsg::Stage(StageMsg::PlaySongs(ids, start)) => {
+            play_queue(&state.mp_sx, ids.get(start..).unwrap_or_default().to_vec());
+            return None;
+        }
+        AppMsg::Stage(StageMsg::PlayAlbum(id)) => {
+            if let Some(orch) = &state.orchestra
+                && let Some(album) = orch.get_album(&id)
+            {
+                let ids = pages::album::sorted_songs(album, orch)
+                    .into_iter()
+                    .map(|s| s.id)
+                    .collect();
+                play_queue(&state.mp_sx, ids);
+            }
+            return None;
+        }
+        _ => {}
+    }
+    if let AppMsg::LyricsTick(timer) = msg {
+        return (timer == state.lyric_timer)
+            .then(|| sync_lyrics(state, true))
+            .flatten();
+    }
+    if let AppMsg::Player(_) | AppMsg::PlayerUi(PlayerUiMsg::Seek(_)) = msg {
+        // A new state (play, pause, seek, another track) moves the
+        // lyrics' timer; a tick only corrects the line.
+        let replan = !matches!(msg, AppMsg::Player(PlayerMsg::Tick(_)));
+        apply(state, msg);
+        state.reported_at = Instant::now();
+        return sync_lyrics(state, replan);
+    }
     if let AppMsg::Escape = msg {
         if state.player.expanded {
             return update(state, AppMsg::PlayerUi(PlayerUiMsg::Collapse));
@@ -183,6 +231,54 @@ fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
     }
     apply(state, msg);
     None
+}
+
+/// Where the track is now: its last reported position, plus the time since
+/// while it plays.
+fn position(state: &Supervisor) -> Duration {
+    let since = if state.player.is_playing() {
+        state.reported_at.elapsed()
+    } else {
+        Duration::ZERO
+    };
+    state.player.elapsed + since
+}
+
+/// Loads the lyrics of a new track, sets the line being sung, and sets a
+/// timer for the next one when the line changed or `replan` asks for it.
+fn sync_lyrics(state: &mut Supervisor, replan: bool) -> Option<Command<AppMsg>> {
+    let song = state.player.song_id();
+    let mut replan = replan;
+    if state.lyrics_song != song {
+        state.lyrics_song = song;
+        state.lyrics = song
+            .and_then(|id| state.orchestra.as_ref()?.get_song(&id))
+            .and_then(Lyrics::load)
+            .map(Arc::new);
+        replan = true;
+    }
+    let Some(lyrics) = state.lyrics.clone() else {
+        state.lyric_line = None;
+        return None;
+    };
+    let now = position(state);
+    let line = lyrics.line_at(now);
+    if line != state.lyric_line {
+        state.lyric_line = line;
+        replan = true;
+    }
+    if !replan || !state.player.is_playing() {
+        return None;
+    }
+    let next = lyrics.next_change(now)?;
+    state.lyric_timer += 1;
+    let timer = state.lyric_timer;
+    // A little late rather than early, so the line has started.
+    let wait = next - now + Duration::from_millis(15);
+    Some(Command::perform_async(
+        async move { std::thread::sleep(wait) },
+        move |()| AppMsg::LyricsTick(timer),
+    ))
 }
 
 /// Fills the library's search results from its query, best match first:
@@ -491,7 +587,7 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
             }
         },
         // Handled in `update`.
-        AppMsg::Escape => {}
+        AppMsg::Escape | AppMsg::LyricsTick(_) => {}
         AppMsg::Stage(msg) => state.stage.update(msg),
         AppMsg::PlayerUi(msg) => {
             let send = |cmd| {
@@ -531,6 +627,18 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                         snapshot.volume = volume;
                     }
                 }
+                PlayerUiMsg::ToggleShuffle => {
+                    if let Some(snapshot) = state.player.snapshot.as_mut() {
+                        snapshot.is_shuffled = !snapshot.is_shuffled;
+                        send(GlobalPlayerCmd::SetShuffle(snapshot.is_shuffled));
+                    }
+                }
+                PlayerUiMsg::CycleLoop => {
+                    if let Some(snapshot) = state.player.snapshot.as_mut() {
+                        snapshot.loop_mode = snapshot.loop_mode.cycle();
+                        send(GlobalPlayerCmd::SetLoopMode(snapshot.loop_mode));
+                    }
+                }
             }
         }
     }
@@ -540,7 +648,10 @@ fn app(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> {
     // The player layer is stacked above the pages; it lets the pointer
     // through except over the player itself.
     let player = state.orchestra.as_ref().map(|orch| {
-        pages::player::render(&state.player, orch, state.theme)
+        // On the stage, the Now playing isle stands for the mini player.
+        let mini_shown =
+            state.current_page != Page::Stage || !state.stage.on_stage(IsleKind::NowPlaying);
+        pages::player::render(&state.player, orch, state.theme, mini_shown)
             .adapt(Supervisor::player, AppMsg::PlayerUi)
     });
 
@@ -581,8 +692,19 @@ fn render_page(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + 
             (Page::Album, Some(orch)) => pages::album::render(&state.album_page, orch, state.theme)
                 .adapt(Supervisor::album_page, AppMsg::AlbumPage),
 
-            (Page::Stage, Some(_)) => pages::stage::render(&state.stage, state.theme)
-                .adapt(Supervisor::stage, AppMsg::Stage),
+            (Page::Stage, Some(orch)) => pages::stage::render(
+                &state.stage,
+                &StageData {
+                    orchestra: orch,
+                    player: &state.player,
+                    lyrics: state.lyrics.as_deref(),
+                    lyric_line: state.lyric_line,
+                    songs: state.library.sorted_songs.clone(),
+                    albums: state.library.sorted_albums.clone(),
+                },
+                state.theme,
+            )
+            .adapt(Supervisor::stage, AppMsg::Stage),
 
             _ => pages::landing::render(&state.landing, state.theme)
                 .adapt(Supervisor::landing, AppMsg::Landing),
@@ -610,6 +732,11 @@ fn main() {
         album_page: AlbumState::default(),
         player: PlayerState::default(),
         stage: StageState::default(),
+        lyrics: None,
+        lyrics_song: None,
+        lyric_line: None,
+        lyric_timer: 0,
+        reported_at: Instant::now(),
         theme: Theme::Dark,
         orchestra: None,
     };
