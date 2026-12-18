@@ -1,4 +1,5 @@
-//! A song's lyrics: from an `.lrc` file beside it, or from its tags.
+//! A song's lyrics: from a lyrics file beside it (`.lrc`, `.ttml` or
+//! `.lyricsfile.yaml`), or from its tags.
 
 use std::time::Duration;
 
@@ -23,33 +24,39 @@ pub struct Lyrics {
 }
 
 impl Lyrics {
-    /// The lyrics of `song`: the `.lrc` file with the same name beside it
-    /// first, then the lyrics in its tags. `None` when it has neither, or
-    /// they are blank.
+    /// The lyrics of `song`: a lyrics file with the same name beside it
+    /// first (`.lrc`, then `.ttml`, then `.lyricsfile.yaml`), then the
+    /// lyrics in its tags. `None` when it has none, or they are blank.
     pub fn load(song: &Song) -> Option<Lyrics> {
-        let sidecar = std::fs::read_to_string(song.file_path.with_extension("lrc")).ok();
-        [sidecar.as_deref(), song.embedded_lyrics.as_deref()]
+        let path = &song.file_path;
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+        let sidecars = [
+            Some(path.with_extension("lrc")),
+            Some(path.with_extension("ttml")),
+            stem.map(|stem| path.with_file_name(format!("{stem}.lyricsfile.yaml"))),
+        ];
+        sidecars
             .into_iter()
             .flatten()
-            .find_map(|text| Lyrics::parse(song.id, text))
+            .filter_map(|p| std::fs::read_to_string(p).ok())
+            .chain(song.embedded_lyrics.clone())
+            .find_map(|text| Lyrics::parse(song.id, &text))
     }
 
-    /// Timed LRC when at least one line carries a time, plain lines
-    /// otherwise.
+    /// Timed lines when the text holds any (LRC, TTML or Lyricsfile, told
+    /// apart by `alrc`), plain lines otherwise.
     pub fn parse(song: Id, text: &str) -> Option<Lyrics> {
-        if let Ok(lrc) = alrc::AdvancedLrc::parse(text)
-            && !lrc.lines.is_empty()
-        {
-            let mut lines: Vec<LyricLine> = lrc
+        let parsed = alrc::Lyrics::parse(text).ok();
+        if let Some(doc) = parsed.as_ref().filter(|d| !d.lines.is_empty()) {
+            let mut lines: Vec<LyricLine> = doc
                 .lines
                 .iter()
                 .map(|l| {
-                    let words: Vec<(Duration, String)> = l
-                        .syllables
-                        .iter()
-                        .map(|s| (lrc_time(&s.start), s.text.clone()))
-                        .collect();
-                    let text = if words.is_empty() {
+                    let words: Vec<(Duration, String)> =
+                        l.words.iter().map(|w| (w.start, w.text.clone())).collect();
+                    let text = if l.is_instrumental {
+                        String::new()
+                    } else if words.is_empty() {
                         l.text.trim().to_string()
                     } else {
                         words
@@ -60,7 +67,7 @@ impl Lyrics {
                             .to_string()
                     };
                     LyricLine {
-                        at: Some(lrc_time(&l.time)),
+                        at: Some(l.start),
                         text,
                         words,
                     }
@@ -74,6 +81,11 @@ impl Lyrics {
             });
         }
 
+        // Plain lyrics: those a format carries apart from its timed lines,
+        // or the text itself.
+        let text = parsed
+            .and_then(|d| d.plain)
+            .unwrap_or_else(|| text.to_string());
         let lines: Vec<LyricLine> = text
             .lines()
             .map(str::trim)
@@ -111,14 +123,6 @@ impl Lyrics {
         }
         self.lines.iter().filter_map(|l| l.at).find(|&at| at > t)
     }
-}
-
-/// An LRC time. `alrc` 0.1.0 keeps the digits after the dot as a number of
-/// milliseconds, so `[00:57.58]` would be 57.058 s: read them as the
-/// hundredths of a second that LRC files hold.
-fn lrc_time(t: &alrc::RawTimestamp) -> Duration {
-    let secs = t.minutes as u64 * 60 + t.seconds as u64;
-    Duration::from_millis(secs * 1000 + t.millis.unwrap_or(0) as u64 * 10)
 }
 
 #[cfg(test)]
@@ -167,6 +171,12 @@ mod tests {
             l.lines[0].words[1],
             (Duration::from_millis(8070), "at ".to_string())
         );
+    }
+
+    #[test]
+    fn reads_thousandths() {
+        let l = Lyrics::parse(Id::Unresolved, "[01:02.345]Late\n").unwrap();
+        assert_eq!(l.lines[0].at, Some(Duration::from_millis(62_345)));
     }
 
     #[test]

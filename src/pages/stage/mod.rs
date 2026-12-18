@@ -17,10 +17,10 @@ use mtk::{
     rgba,
     text_property::FontWeight,
     ui::{
-        DragPhase, EventKind, Motion, View, ViewEventExt, ViewStyleExt,
+        DragPhase, EventKind, Motion, View, ViewAdaptExt, ViewEventExt, ViewStyleExt,
         keyed::{keyed, keyed_sequence},
         presence,
-        widgets::{column, container, row, spacer, svg, text},
+        widgets::{column, container, input_text, row, spacer, svg, text},
     },
 };
 
@@ -70,6 +70,10 @@ pub enum IsleKind {
     Albums,
     Tracks,
     Artists,
+    /// One album in detail.
+    Album(Id),
+    /// One artist in detail.
+    Artist(Id),
 }
 
 impl IsleKind {
@@ -92,7 +96,32 @@ impl IsleKind {
             IsleKind::Albums => "Albums",
             IsleKind::Tracks => "Tracks",
             IsleKind::Artists => "Artists",
+            IsleKind::Album(_) => "Album",
+            IsleKind::Artist(_) => "Artist",
         }
+    }
+
+    /// The ways a lens can order or group what it shows, for the chips in
+    /// its title; the first is the default. Other isles have none.
+    pub fn orders(self) -> &'static [&'static str] {
+        match self {
+            IsleKind::Albums => &["a–z", "year", "artist", "color"],
+            IsleKind::Tracks => &["recent", "title", "artist", "length"],
+            IsleKind::Artists => &["tracks", "a–z"],
+            _ => &[],
+        }
+    }
+
+    /// A lens shows the library a certain way: there can be several of one
+    /// kind, each ordered its own way.
+    pub fn is_lens(self) -> bool {
+        !self.orders().is_empty()
+    }
+
+    /// Whether `self` and `other` are the same kind, whatever their subject:
+    /// there is one detail isle of each kind, whose subject changes.
+    fn same_kind(self, other: IsleKind) -> bool {
+        std::mem::discriminant(&self) == std::mem::discriminant(&other)
     }
 
     fn blurb(self) -> &'static str {
@@ -104,6 +133,8 @@ impl IsleKind {
             IsleKind::Albums => "Every album, as covers",
             IsleKind::Tracks => "Every track, as a table",
             IsleKind::Artists => "Everyone you listen to",
+            IsleKind::Album(_) => "One album",
+            IsleKind::Artist(_) => "One artist",
         }
     }
 }
@@ -112,6 +143,8 @@ impl IsleKind {
 pub struct Isle {
     pub id: IsleId,
     pub kind: IsleKind,
+    /// For a lens, which of its `orders` it uses.
+    pub by: u8,
 }
 
 #[derive(Lens, Clone, Debug)]
@@ -123,6 +156,9 @@ pub struct StageState {
     next_id: u32,
     /// The isle grown over the whole stage.
     pub expanded: Option<IsleId>,
+    /// A detail isle opened when the stage had no room for it: it floats
+    /// over the whole stage, off the layout, until it is closed.
+    floating: Option<IsleId>,
     /// The stage's size in pixels, once laid out.
     pub size: Option<(f32, f32)>,
     /// Where the stage's top-left corner is in the window, to place the
@@ -134,6 +170,8 @@ pub struct StageState {
     moving: Option<Moving>,
     /// The add menu is open.
     pub adding: bool,
+    /// What the search field holds: every lens shows only what matches it.
+    pub query: String,
     /// How tall each lyric line of this song is drawn, to scroll the one
     /// being sung into place.
     lyric_heights: Option<(Id, Vec<f32>)>,
@@ -149,6 +187,7 @@ impl Default for StageState {
             .into_iter()
             .enumerate()
             .map(|(i, kind)| Isle {
+                by: 0,
                 id: IsleId(i as u32 + 1),
                 kind,
             })
@@ -175,12 +214,14 @@ impl Default for StageState {
             layout,
             isles,
             expanded: None,
+            floating: None,
             size: None,
             origin: (0., 0.),
             resizing: None,
             moving: None,
             lyric_heights: None,
             adding: false,
+            query: String::new(),
             animate: true,
         }
     }
@@ -213,9 +254,26 @@ pub enum StageMsg {
     Add(IsleKind),
     /// From an isle's controls, for the player.
     Player(PlayerUiMsg),
-    /// Plays these songs, from the one at this index.
-    PlaySongs(std::sync::Arc<Vec<Id>>, usize),
-    PlayAlbum(Id),
+    /// Plays these songs, from the one at this index, or all of them
+    /// shuffled.
+    PlaySongs {
+        songs: std::sync::Arc<Vec<Id>>,
+        start: usize,
+        shuffle: bool,
+    },
+    /// The search field changed.
+    Search(String),
+    /// A lens's chip was picked: order or group it this way.
+    SetBy(IsleId, u8),
+    /// Grows an isle of this kind over the stage, bringing it back first
+    /// if it was closed.
+    Summon(IsleKind),
+    /// Shows an album or an artist (`IsleKind::Album` or `Artist`) in its
+    /// detail isle, opened beside the isle `from` if there is none yet.
+    Open {
+        kind: IsleKind,
+        from: IsleId,
+    },
     /// A lyric line of this song was laid out this tall.
     LyricHeight(Id, usize, f32),
     /// Escape: puts back an isle being moved, else closes the add menu,
@@ -234,7 +292,43 @@ impl StageState {
 
     /// Whether Escape has something to close.
     pub fn can_dismiss(&self) -> bool {
-        self.moving.is_some() || self.adding || self.expanded.is_some()
+        self.moving.is_some() || self.adding || self.expanded.is_some() || self.floating.is_some()
+    }
+
+    /// Whether `id` covers the whole stage: grown, or floating.
+    fn over_stage(&self, id: IsleId) -> bool {
+        self.expanded == Some(id) || self.floating == Some(id)
+    }
+
+    /// Shows `kind`'s subject in the detail isle of its kind: the one on the
+    /// stage, or a new one beside `from` (or anywhere there is room, or
+    /// floating over the stage when there is none).
+    fn open(&mut self, kind: IsleKind, from: IsleId) {
+        if let Some(isle) = self.isles.iter_mut().find(|i| i.kind.same_kind(kind)) {
+            isle.kind = kind;
+            return;
+        }
+        let id = IsleId(self.next_id);
+        self.next_id += 1;
+        self.isles.push(Isle { id, kind, by: 0 });
+        let (cw, ch) = self.cell_size();
+        let wide = self
+            .layout
+            .cells()
+            .into_iter()
+            .find(|(i, _)| *i == from)
+            .is_some_and(|(_, c)| c.w as f32 * cw >= c.h as f32 * ch);
+        let sides = if wide {
+            [Side::Right, Side::Bottom]
+        } else {
+            [Side::Bottom, Side::Right]
+        };
+        let placed = self.expanded.is_none()
+            && (sides.into_iter().any(|s| self.layout.split(from, id, s))
+                || self.layout.place(id, cw / ch.max(1.)));
+        if !placed {
+            self.floating = Some(id);
+        }
     }
 
     fn rect_of(&self, id: IsleId) -> Option<Px> {
@@ -320,7 +414,7 @@ impl StageState {
                 offset,
                 pointer,
             } => {
-                if self.expanded.is_some() {
+                if self.expanded.is_some() || self.floating.is_some() {
                     return;
                 }
                 self.follow(id, offset, pointer);
@@ -352,6 +446,10 @@ impl StageState {
                     self.resizing = None;
                 }
             }
+            StageMsg::Close(id) if self.floating == Some(id) => {
+                self.floating = None;
+                self.isles.retain(|i| i.id != id);
+            }
             StageMsg::Close(id) => {
                 if self.layout.remove(id) {
                     self.isles.retain(|i| i.id != id);
@@ -359,6 +457,10 @@ impl StageState {
                         self.expanded = None;
                     }
                 }
+            }
+            // A floating isle has no place to fold back to.
+            StageMsg::ToggleExpand(id) if self.floating == Some(id) => {
+                self.update(StageMsg::Close(id));
             }
             StageMsg::ToggleExpand(id) => {
                 self.expanded = if self.expanded == Some(id) {
@@ -369,20 +471,43 @@ impl StageState {
             }
             StageMsg::ToggleAdd => self.adding = !self.adding,
             StageMsg::Add(kind) => {
-                if self.on_stage(kind) {
+                if !kind.is_lens() && self.on_stage(kind) {
                     return;
                 }
                 let id = IsleId(self.next_id);
                 let (cw, ch) = self.cell_size();
                 if self.layout.place(id, cw / ch.max(1.)) {
                     self.next_id += 1;
-                    self.isles.push(Isle { id, kind });
+                    self.isles.push(Isle { id, kind, by: 0 });
                     self.adding = false;
                     self.expanded = None;
                 }
             }
             // Handled by the app.
-            StageMsg::Player(_) | StageMsg::PlaySongs(..) | StageMsg::PlayAlbum(_) => {}
+            StageMsg::Player(_) | StageMsg::PlaySongs { .. } => {}
+            StageMsg::Open { kind, from } => self.open(kind, from),
+            StageMsg::Search(q) => self.query = q,
+            StageMsg::SetBy(id, by) => {
+                if let Some(isle) = self.isles.iter_mut().find(|i| i.id == id) {
+                    isle.by = by;
+                }
+            }
+            StageMsg::Summon(kind) => {
+                self.adding = false;
+                if let Some(isle) = self.isles.iter().find(|i| i.kind.same_kind(kind)) {
+                    self.expanded = Some(isle.id);
+                    return;
+                }
+                let id = IsleId(self.next_id);
+                self.next_id += 1;
+                self.isles.push(Isle { id, kind, by: 0 });
+                let (cw, ch) = self.cell_size();
+                if self.floating.is_none() && self.layout.place(id, cw / ch.max(1.)) {
+                    self.expanded = Some(id);
+                } else {
+                    self.floating = Some(id);
+                }
+            }
             StageMsg::LyricHeight(song, i, h) => {
                 let heights = match &mut self.lyric_heights {
                     Some((id, heights)) if *id == song => heights,
@@ -398,6 +523,8 @@ impl StageState {
                     self.layout = m.base;
                 } else if self.adding {
                     self.adding = false;
+                } else if let Some(id) = self.floating {
+                    self.update(StageMsg::Close(id));
                 } else {
                     self.expanded = None;
                 }
@@ -517,8 +644,8 @@ fn isle_view(
     theme: Theme,
 ) -> impl View<StageState, Message = StageMsg> + use<> {
     let cell = state.cell_size();
-    let expanded = state.expanded == Some(isle.id);
-    let hidden = state.expanded.is_some() && !expanded;
+    let expanded = state.over_stage(isle.id);
+    let hidden = (state.expanded.is_some() || state.floating.is_some()) && !expanded;
     let lifted = state.moving.as_ref().filter(|m| m.id == isle.id);
     let r = if let Some(m) = lifted {
         Px {
@@ -555,12 +682,13 @@ fn isle_view(
             FontWeight::SEMI_BOLD,
             fg.with_alpha(210),
         ))),
-        text(&format!("{}×{}", cells.w, cells.h)).style(
+        text(&isles::meta(isle.kind, state, data)).style(
             Style::new().set_text_style(
                 TextStyle::new()
                     .font_size(11.)
                     .font_family(Iosevka.name())
-                    .color(fg.with_alpha(90)),
+                    .color(fg.with_alpha(110))
+                    .wrap(false),
             ),
         ),
     ))
@@ -576,9 +704,8 @@ fn isle_view(
                 CursorIcon::Grab
             }),
     )
-    // Silent until the pointer has gone LIFT pixels: a message on the
-    // release that ends a double click would hide that release from
-    // `on_double_click` (see mtk's BUGS.md).
+    // Silent until the pointer has gone LIFT pixels, so that a click or a
+    // double click on the title does not nudge the isle.
     .on_drag(move |s: &StageState, d| {
         let (dx, dy) = d.total_delta;
         let held = s.moving.as_ref().is_some_and(|m| m.id == isle.id);
@@ -592,8 +719,53 @@ fn isle_view(
     })
     .on_double_click(move |_, _| Some(StageMsg::ToggleExpand(isle.id)));
 
+    // A lens's ways of showing, when the title has room for them.
+    let orders = isle.kind.orders();
+    let chips = (!orders.is_empty() && r.w >= 340.).then(|| {
+        row(keyed_sequence(orders.iter().enumerate().map(
+            |(i, name)| {
+                let on = isle.by as usize == i;
+                keyed(
+                    i,
+                    text(name)
+                        .style(
+                            Style::new()
+                                .set_text_style(label(
+                                    11.,
+                                    FontWeight::MEDIUM,
+                                    fg.with_alpha(if on { 230 } else { 120 }),
+                                ))
+                                .padding(Edges::symmetric(8., 3.))
+                                .corner_radius(99.)
+                                .bg_color(if on {
+                                    fg.with_alpha(22)
+                                } else {
+                                    rgba!(0, 0, 0, 0)
+                                })
+                                .on_hover(move |s| s.bg_color(fg.with_alpha(16)))
+                                .transition(
+                                    TransitionProperty::Background,
+                                    120.,
+                                    Curve::ease_out(),
+                                ),
+                        )
+                        .on_event(EventKind::Click, move |_| {
+                            Some(StageMsg::SetBy(isle.id, i as u8))
+                        }),
+                )
+            },
+        )))
+        .style(
+            Style::new()
+                .gap(2.)
+                .align_items(AlignItems::Center)
+                .flex_shrink(0.),
+        )
+    });
+
     let header = row((
         title,
+        chips,
         icon_button(
             if expanded {
                 icons::MINIMIZE
@@ -620,8 +792,9 @@ fn isle_view(
         h: (r.h - 2. - PAD_TOP - PAD_BOTTOM - HEADER_H - HEADER_GAP).max(0.),
         fg,
         expanded,
+        id: isle.id,
     };
-    let body = container((isles::body(isle.kind, room, state, data),)).style(
+    let body = container((isles::body(isle.kind, isle.by, room, state, data),)).style(
         Style::new()
             .width(Size::Fill)
             .height(Size::Fill)
@@ -717,7 +890,7 @@ fn add_menu(state: &StageState, theme: Theme) -> impl View<StageState, Message =
         .place(IsleId(u32::MAX), cw / ch.max(1.));
     let missing: Vec<IsleKind> = IsleKind::ALL
         .into_iter()
-        .filter(|k| !state.on_stage(*k))
+        .filter(|k| k.is_lens() || !state.on_stage(*k))
         .collect();
 
     let note = if missing.is_empty() {
@@ -760,7 +933,7 @@ fn add_menu(state: &StageState, theme: Theme) -> impl View<StageState, Message =
         .on_event(EventKind::Click, move |_| {
             room.then_some(StageMsg::Add(kind))
         });
-        keyed(kind as u8, item)
+        keyed(kind.name(), item)
     }));
 
     let note = note.map(|n| {
@@ -806,8 +979,32 @@ fn top_bar(state: &StageState, theme: Theme) -> impl View<StageState, Message = 
     )
     .on_event(EventKind::Click, |_| Some(StageMsg::ToggleAdd));
 
+    let search = input_text()
+        .placeholder("Search the library".to_string())
+        .style(
+            Style::new()
+                .width(Size::Fill)
+                .max_width(320.)
+                .height(Size::px(30.))
+                .padding(Edges::symmetric(14., 0.))
+                .corner_radius(99.)
+                .bg_color(theme.bg())
+                .border(1., theme.slot_edge().with_alpha(0))
+                .overflow(Overflow::Hidden)
+                .set_text_style(
+                    TextStyle::new()
+                        .font_size(13.)
+                        .font_family(InterVariable.name())
+                        .color(fg),
+                )
+                .on_focus(|s| s.border(1., theme.slot_edge())),
+        )
+        .adapt(StageState::query, StageMsg::Search);
+
     row((
         text("orchestre").style(Style::new().set_text_style(label(15., FontWeight::BOLD, fg))),
+        spacer().style(Style::new().width(Size::Fill)),
+        search,
         spacer().style(Style::new().width(Size::Fill)),
         add,
     ))
@@ -844,7 +1041,16 @@ pub fn render(
         Vec::new()
     };
     let isles = keyed_sequence(state.isles.iter().filter_map(|isle| {
-        let c = cells.iter().find(|(id, _)| *id == isle.id)?.1;
+        let c = if state.floating == Some(isle.id) && state.size.is_some() {
+            Cells {
+                x: 0,
+                y: 0,
+                w: COLS,
+                h: ROWS,
+            }
+        } else {
+            cells.iter().find(|(id, _)| *id == isle.id)?.1
+        };
         Some(keyed(isle.id, isle_view(*isle, c, state, data, theme)))
     }));
 
@@ -862,12 +1068,15 @@ pub fn render(
             )
         });
 
-    let seams: Vec<(Gutter, Cells)> =
-        if state.size.is_some() && state.expanded.is_none() && state.moving.is_none() {
-            state.layout.gutters()
-        } else {
-            Vec::new()
-        };
+    let seams: Vec<(Gutter, Cells)> = if state.size.is_some()
+        && state.expanded.is_none()
+        && state.floating.is_none()
+        && state.moving.is_none()
+    {
+        state.layout.gutters()
+    } else {
+        Vec::new()
+    };
     let seams = keyed_sequence(
         seams
             .into_iter()

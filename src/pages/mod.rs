@@ -44,9 +44,7 @@ impl Theme {
     colored!(border_accent, clr!(0x2a2a2aFF), clr!(0xf0f0f0FF));
     // Behind the isles, a step darker than them.
     colored!(stage, clr!(0x101010FF), clr!(0xF0F0F0FF));
-    // Where a moved isle will land. Opaque: mtk blends translucent colors
-    // in linear light, so a faint white over the stage comes out far
-    // brighter than it would in a browser.
+    // Where a moved isle will land.
     colored!(slot, clr!(0x151515FF), clr!(0xE9E9E9FF));
     colored!(slot_edge, clr!(0x3A3A3AFF), clr!(0xC4C4C4FF));
     // The played part of the song behind the mini player: opaque, since

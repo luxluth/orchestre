@@ -99,7 +99,7 @@ pub struct MusicPlayer {
     progress_ref: Arc<AtomicU64>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum QueueKind {
     Normal,
     Override,
@@ -147,6 +147,11 @@ pub enum GlobalPlayerCmd {
     SetShuffle(bool),
     /// Turns the 432 Hz retuning on or off, also for the playing track.
     SetTuning432(bool),
+    /// Jumps to a track of the queue, skipping those before it.
+    PlayQueued {
+        queue_id: Uuid,
+        kind: QueueKind,
+    },
     /// Sent by the audio thread when the track with this token finished.
     TrackEnded {
         token: u64,
@@ -162,6 +167,9 @@ pub struct PlayerSnapshot {
     pub volume: f32,
     pub is_shuffled: bool,
     pub loop_mode: LoopMode,
+    /// What plays after the current track, in order: the tracks queued to
+    /// play next first, then the rest of the queue.
+    pub up_next: Arc<Vec<(QueueItem, QueueKind)>>,
 }
 
 #[derive(Clone)]
@@ -211,6 +219,15 @@ impl MusicPlayer {
             volume: self.volume,
             is_shuffled: self.is_shuffled,
             loop_mode: self.loop_mode,
+            up_next: Arc::new(
+                self.queue(QueueKind::Override)
+                    .map(|item| (*item, QueueKind::Override))
+                    .chain(
+                        self.queue(QueueKind::Normal)
+                            .map(|item| (*item, QueueKind::Normal)),
+                    )
+                    .collect(),
+            ),
         }
     }
 
@@ -280,6 +297,9 @@ impl MusicPlayer {
                 if let Some(output) = self.output.as_ref() {
                     output.player.set_speed(playback_speed(enabled));
                 }
+            }
+            GlobalPlayerCmd::PlayQueued { queue_id, kind } => {
+                self.play_by_id(queue_id, kind);
             }
             GlobalPlayerCmd::TrackEnded { token } => self.on_track_ended(token),
         }

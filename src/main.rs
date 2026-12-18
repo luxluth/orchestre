@@ -14,7 +14,7 @@ use mtk::{
     Lens, Motion, PageTransition, Size, Style, ViewStyleExt,
     command::Command,
     switch,
-    ui::{View, ViewAdaptExt, ViewEventExt, router, widgets::container},
+    ui::{BoxedViewExt, View, ViewAdaptExt, ViewEventExt, router, widgets::container},
     windowing::{Window, WindowAttributes},
 };
 
@@ -162,20 +162,27 @@ const HOVER_DELAY: Duration = Duration::from_millis(120);
 fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
     match msg {
         AppMsg::Stage(StageMsg::Player(msg)) => return update(state, AppMsg::PlayerUi(msg)),
-        AppMsg::Stage(StageMsg::PlaySongs(ids, start)) => {
-            play_queue(&state.mp_sx, ids.get(start..).unwrap_or_default().to_vec());
-            return None;
-        }
-        AppMsg::Stage(StageMsg::PlayAlbum(id)) => {
-            if let Some(orch) = &state.orchestra
-                && let Some(album) = orch.get_album(&id)
-            {
-                let ids = pages::album::sorted_songs(album, orch)
-                    .into_iter()
-                    .map(|s| s.id)
-                    .collect();
-                play_queue(&state.mp_sx, ids);
+        AppMsg::Stage(StageMsg::PlaySongs {
+            songs,
+            start,
+            shuffle,
+        }) => {
+            let ids = if shuffle {
+                songs.to_vec()
+            } else {
+                songs.get(start..).unwrap_or_default().to_vec()
+            };
+            if ids.is_empty() {
+                return None;
             }
+            let _ = state.mp_sx.send(GlobalPlayerCmd::ClearQueue);
+            let _ = state.mp_sx.send(GlobalPlayerCmd::EnqueueMany(ids));
+            // Only turns shuffle on: playing from a track keeps the mode the
+            // listener chose.
+            if shuffle {
+                let _ = state.mp_sx.send(GlobalPlayerCmd::SetShuffle(true));
+            }
+            let _ = state.mp_sx.send(GlobalPlayerCmd::Play);
             return None;
         }
         _ => {}
@@ -594,6 +601,12 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 let _ = state.mp_sx.send(cmd);
             };
             match msg {
+                // On the stage, the pill brings back the Now playing isle,
+                // grown, instead of the full view.
+                PlayerUiMsg::Expand if state.current_page == Page::Stage => {
+                    state.player.mini_hover = false;
+                    state.stage.update(StageMsg::Summon(IsleKind::NowPlaying));
+                }
                 PlayerUiMsg::Expand => {
                     state.player.expanded = true;
                     // The pointer is on the full view now; the pill comes
@@ -626,6 +639,9 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                     if let Some(snapshot) = state.player.snapshot.as_mut() {
                         snapshot.volume = volume;
                     }
+                }
+                PlayerUiMsg::PlayQueued(queue_id, kind) => {
+                    send(GlobalPlayerCmd::PlayQueued { queue_id, kind })
                 }
                 PlayerUiMsg::ToggleShuffle => {
                     if let Some(snapshot) = state.player.snapshot.as_mut() {
@@ -684,13 +700,15 @@ fn pages(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> 
 
 fn render_page(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> {
     // Library and album pages need a library; without one, show the landing.
+    // Each page is boxed: inline, their view types are so large that a debug
+    // build overflows the main thread's stack moving them around.
     switch! {
         match (state.current_page, state.orchestra.as_ref()) {
             (Page::Library, Some(orch)) => pages::library::render(&state.library, orch, state.theme)
-                .adapt(Supervisor::library, AppMsg::Library),
+                .adapt(Supervisor::library, AppMsg::Library).boxed(),
 
             (Page::Album, Some(orch)) => pages::album::render(&state.album_page, orch, state.theme)
-                .adapt(Supervisor::album_page, AppMsg::AlbumPage),
+                .adapt(Supervisor::album_page, AppMsg::AlbumPage).boxed(),
 
             (Page::Stage, Some(orch)) => pages::stage::render(
                 &state.stage,
@@ -704,10 +722,10 @@ fn render_page(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + 
                 },
                 state.theme,
             )
-            .adapt(Supervisor::stage, AppMsg::Stage),
+            .adapt(Supervisor::stage, AppMsg::Stage).boxed(),
 
             _ => pages::landing::render(&state.landing, state.theme)
-                .adapt(Supervisor::landing, AppMsg::Landing),
+                .adapt(Supervisor::landing, AppMsg::Landing).boxed(),
         }
     }
 }

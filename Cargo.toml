@@ -11,7 +11,7 @@ split-debuginfo = "unpacked"
 debug = false
 
 [dependencies]
-alrc = "0.1.0"
+alrc = "1.0.0"
 bincode = { git = "https://git.sr.ht/~stygianentity/bincode" }
 dirs = "7.0.0"
 env_logger = "0.11"

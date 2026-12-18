@@ -84,6 +84,8 @@ pub enum PlayerUiMsg {
     Seek(f32),
     SetVolume(f32),
     ToggleShuffle,
+    /// Jumps to this track of the queue.
+    PlayQueued(uuid::Uuid, crate::orchestra::audio::QueueKind),
     /// Off, then the track alone, then the whole queue.
     CycleLoop,
     MiniHover(bool),
@@ -91,6 +93,8 @@ pub enum PlayerUiMsg {
 
 /// What the views show about the current track.
 pub struct NowPlaying {
+    pub album_id: Option<Id>,
+    pub artist_ids: Vec<Id>,
     pub title: String,
     pub artists: String,
     pub album: Option<String>,
@@ -142,6 +146,8 @@ pub fn now_playing(state: &PlayerState, orchestra: &Orchestra) -> Option<NowPlay
     };
 
     Some(NowPlaying {
+        album_id: song.album,
+        artist_ids: song.artists.clone(),
         title: song.title.clone(),
         artists,
         album: album.map(|a| a.name.clone()),
