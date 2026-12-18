@@ -432,7 +432,7 @@ fn main() {
         lyric_line: None,
         lyric_timer: 0,
         reported_at: Instant::now(),
-        theme: Theme::Light,
+        theme: Theme::Dark,
         orchestra: None,
     };
 
