@@ -1004,8 +1004,11 @@ fn top_bar(
         .placeholder("Search the library".to_string())
         .style(
             Style::new()
-                .width(Size::Fill)
-                .max_width(320.)
+                // Its own width, shrinking only when the window is narrow:
+                // as `Fill` it shared the room with the spacers around it.
+                .width(Size::px(320.))
+                .min_width(180.)
+                .flex_shrink(1.)
                 .height(Size::px(30.))
                 .padding(Edges::symmetric(14., 0.))
                 .corner_radius(99.)
