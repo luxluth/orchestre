@@ -106,9 +106,10 @@ impl Lyrics {
                 .iter()
                 .any(|l| l.words.len() > 1 || (l.words.len() == 1 && l.words[0].start != l.start));
 
-            // Drop blank/instrumental lines as display items; record their
-            // start as the previous line's end so genuine >= 5s gaps become
-            // interludes while shorter pauses vanish cleanly.
+            // Drop blank/instrumental lines as display items (a line of music
+            // notes is one too); record their start as the previous line's
+            // end so genuine >= 5s gaps become interludes while shorter
+            // pauses vanish cleanly.
             let mut sung: Vec<RawLine> = Vec::with_capacity(raw.len());
             for l in raw {
                 let text = if l.is_instrumental {
@@ -123,7 +124,7 @@ impl Lyrics {
                         .trim()
                         .to_string()
                 };
-                if text.is_empty() {
+                if text.is_empty() || only_notes(&text) {
                     if let Some(prev) = sung.last_mut()
                         && prev.end.is_none()
                         && l.start > prev.start
@@ -257,6 +258,19 @@ impl Lyrics {
             (a, b) => a.or(b),
         }
     }
+}
+
+/// A line of music notes only, as `♪` or `♫ ♫`: an instrumental passage
+/// written out.
+fn only_notes(text: &str) -> bool {
+    let mut notes = text.chars().filter(|c| !c.is_whitespace()).peekable();
+    notes.peek().is_some()
+        && notes.all(|c| {
+            matches!(
+                c,
+                '♩' | '♪' | '♫' | '♬' | '♭' | '♮' | '♯' | '🎵' | '🎶' | '🎼'
+            )
+        })
 }
 
 fn interlude(start: Duration, end: Duration) -> LyricLine {
@@ -399,6 +413,20 @@ mod tests {
             l.next_change(Duration::from_secs(14)),
             Some(Duration::from_secs(16))
         );
+    }
+
+    #[test]
+    fn a_line_of_notes_is_instrumental() {
+        let l = Lyrics::parse(
+            Id::default(),
+            "[00:01.00]Sung\n[00:03.00]♪\n[00:10.00]Sung again\n[00:12.00] ♫ 🎶 \n[00:14.00]End\n",
+        )
+        .unwrap();
+        let texts: Vec<&str> = l.lines.iter().map(|l| l.text.as_str()).collect();
+        // 3..10 is 7s: an interlude; 12..14 is too short and just goes.
+        assert_eq!(texts, ["Sung", "", "Sung again", "End"]);
+        assert!(l.lines[1].interlude);
+        assert!(only_notes("♪ ♪") && !only_notes("♪ la") && !only_notes("  "));
     }
 
     #[test]
