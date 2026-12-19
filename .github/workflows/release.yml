@@ -83,7 +83,7 @@ jobs:
           cp build/*.AppImage target/debian/*.deb target/generate-rpm/*.rpm dist/
           ls -l dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-${{ matrix.arch }}
           path: dist/*
@@ -110,7 +110,7 @@ jobs:
           cp ./*.pkg.tar.zst "$GITHUB_WORKSPACE/dist/"
           ls -l "$GITHUB_WORKSPACE/dist"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: arch-x86_64
           path: dist/*
@@ -119,7 +119,7 @@ jobs:
     needs: [version, linux, arch]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
