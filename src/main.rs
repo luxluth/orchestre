@@ -86,8 +86,9 @@ pub struct Supervisor {
     /// they were looked for: it may have none.
     pub lyrics: Option<Arc<Lyrics>>,
     pub lyrics_song: Option<Id>,
-    /// The lyric line being sung.
+    /// The lyric line being sung, and the playback position it was synced at.
     pub lyric_line: Option<usize>,
+    pub lyric_pos: Duration,
     /// Number of the last timer set for the next lyric line; an older one
     /// that fires does nothing.
     pub lyric_timer: u64,
@@ -195,6 +196,7 @@ fn sync_lyrics(state: &mut Supervisor, replan: bool) -> Option<Command<AppMsg>> 
         return None;
     };
     let now = position(state);
+    state.lyric_pos = now;
     let line = lyrics.line_at(now);
     if line != state.lyric_line {
         state.lyric_line = line;
@@ -206,8 +208,8 @@ fn sync_lyrics(state: &mut Supervisor, replan: bool) -> Option<Command<AppMsg>> 
     let next = lyrics.next_change(now)?;
     state.lyric_timer += 1;
     let timer = state.lyric_timer;
-    // A little late rather than early, so the line has started.
-    let wait = next - now + Duration::from_millis(15);
+    // A little late rather than early, so the word, dot or line has started.
+    let wait = next.saturating_sub(now) + Duration::from_millis(10);
     Some(Command::perform_async(
         async move { std::thread::sleep(wait) },
         move |()| AppMsg::LyricsTick(timer),
@@ -394,6 +396,7 @@ fn render_page(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + 
                     player: &state.player,
                     lyrics: state.lyrics.as_deref(),
                     lyric_line: state.lyric_line,
+                    lyric_pos: state.lyric_pos,
                     songs: state.songs.clone(),
                     albums: state.albums.clone(),
                 },
@@ -433,9 +436,10 @@ fn main() {
         lyrics: None,
         lyrics_song: None,
         lyric_line: None,
+        lyric_pos: Duration::ZERO,
         lyric_timer: 0,
         reported_at: Instant::now(),
-        theme: Theme::Dark,
+        theme: Theme::Light,
         orchestra: None,
     };
 

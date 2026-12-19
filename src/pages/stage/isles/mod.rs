@@ -11,7 +11,7 @@ mod now_playing;
 mod queue;
 mod tracks;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use mtk::{Color, ui::BoxedView};
 
@@ -28,8 +28,9 @@ pub struct StageData<'a> {
     pub orchestra: &'a Arc<Orchestra>,
     pub player: &'a PlayerState,
     pub lyrics: Option<&'a Lyrics>,
-    /// The lyric line being sung.
+    /// The lyric line being sung, and the playback position it was synced at.
     pub lyric_line: Option<usize>,
+    pub lyric_pos: Duration,
     /// Every song and every album, in the library's order.
     pub songs: Arc<Vec<Id>>,
     pub albums: Arc<Vec<Id>>,
