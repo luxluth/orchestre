@@ -1,0 +1,224 @@
+use std::sync::Arc;
+
+use mtk::{
+    AlignItems, Color, Edges, Size, Style, TextStyle,
+    text_property::{Alignment, FontWeight},
+    ui::{
+        BoxedViewExt, ViewStyleExt,
+        keyed::{keyed, keyed_sequence},
+        widgets::{column, row, scroll_view},
+    },
+};
+
+use super::{
+    Body, Room, StageData,
+    common::{
+        album_art, album_strip, artist_albums, button, cell, heading, line, link, minutes, note,
+        plural, scrollbar, small_cover, style_text, track_row,
+    },
+};
+use crate::{
+    fonts::Font::Iosevka,
+    icons,
+    orchestra::{
+        Orchestra,
+        track::{Album, Id, Song},
+    },
+    pages::{
+        TimeFormat,
+        stage::{IsleKind, StageMsg},
+    },
+};
+
+pub(super) fn meta(id: Id, orch: &Orchestra) -> String {
+    orch.get_album(&id)
+        .map_or(String::new(), |a| a.name.clone())
+}
+
+/// One album: its cover and facts, Play and Shuffle, its tracks, and more
+/// by its artist.
+pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
+    let Room {
+        w, h, fg, id: from, ..
+    } = room;
+    let orch = data.orchestra;
+    let Some(album) = orch.get_album(&id) else {
+        return note("Album not found", None, fg);
+    };
+    let songs = album_songs(album, orch);
+    let ids: Arc<Vec<Id>> = Arc::new(songs.iter().map(|s| s.id).collect());
+    let total = songs.iter().map(|s| s.duration).sum();
+    let (path, tint) = album_art(Some(album), orch, fg);
+    let artist = album.artist.and_then(|a| orch.get_artist(&a));
+    let playing = data.player.song_id();
+
+    let mut facts = Vec::new();
+    if let Some(d) = album.date.filter(|d| d.year > 0) {
+        facts.push(d.year.to_string());
+    }
+    facts.push(plural(songs.len(), "track"));
+    facts.push(minutes(total));
+
+    let wide = w >= 520. && h >= 220.;
+    let side = if wide {
+        (h * 0.62).min(w * 0.36).min(300.)
+    } else {
+        (w * 0.3).clamp(56., 120.)
+    };
+    let title = if wide { 24. } else { 17. };
+
+    let info = column((
+        line(&album.name, style_text(title, FontWeight::BOLD, fg)),
+        artist.map(|a| {
+            link(
+                &a.name,
+                style_text(13., FontWeight::MEDIUM, fg.with_alpha(190)),
+                StageMsg::Open {
+                    kind: IsleKind::Artist(a.id),
+                    from,
+                },
+            )
+        }),
+        line(
+            &facts.join(" · "),
+            style_text(11.5, FontWeight::NORMAL, fg.with_alpha(120)),
+        ),
+        row((
+            button(
+                "Play",
+                icons::PLAY,
+                fg,
+                true,
+                StageMsg::PlaySongs {
+                    songs: ids.clone(),
+                    start: 0,
+                    shuffle: false,
+                },
+            ),
+            button(
+                "Shuffle",
+                icons::SHUFFLE,
+                fg,
+                false,
+                StageMsg::PlaySongs {
+                    songs: ids.clone(),
+                    start: 0,
+                    shuffle: true,
+                },
+            ),
+        ))
+        .style(Style::new().gap(8.).margin(Edges::all(0.).top(8.))),
+    ))
+    .style(Style::new().width(Size::Fill).flex_shrink(1.).gap(4.));
+
+    let multi_disc = album.disc_total > 1;
+    let tracks = keyed_sequence(songs.iter().enumerate().map(|(i, song)| {
+        let n = if multi_disc {
+            format!("{}.{}", song.disc, song.track)
+        } else {
+            song.track.to_string()
+        };
+        keyed(
+            song.id,
+            track_row(
+                number(n, fg),
+                &song.title,
+                None,
+                &song.duration.format_into_2_digit_seconds_multiple_part(),
+                playing == Some(song.id),
+                fg,
+                StageMsg::PlaySongs {
+                    songs: ids.clone(),
+                    start: i,
+                    shuffle: false,
+                },
+            ),
+        )
+    }));
+
+    let more: Vec<&Album> = album
+        .artist
+        .map(|a| artist_albums(a, data))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|a| a.id != id)
+        .collect();
+    let more = (!more.is_empty()).then(|| {
+        column((
+            heading(
+                &format!("More by {}", artist.map_or("", |a| a.name.as_str())),
+                fg,
+            ),
+            album_strip(&more, 76., room, data),
+        ))
+        .style(
+            Style::new()
+                .width(Size::Fill)
+                .gap(8.)
+                .margin(Edges::all(0.).top(14.)),
+        )
+    });
+
+    let list = column((
+        column(tracks).style(Style::new().width(Size::Fill).gap(1.)),
+        more,
+    ))
+    .style(
+        Style::new()
+            .width(Size::Fill)
+            .padding(Edges::all(0.).right(8.).bottom(8.)),
+    );
+
+    if wide {
+        row((
+            column((small_cover(path, tint, side), info))
+                .style(Style::new().width(Size::px(side)).gap(14.).flex_shrink(0.)),
+            scroll_view(list)
+                .scrollbar(scrollbar(fg))
+                .style(Style::new().width(Size::Fill).height(Size::Fill)),
+        ))
+        .style(Style::new().width(Size::Fill).height(Size::Fill).gap(24.))
+        .boxed()
+    } else {
+        scroll_view(
+            column((
+                row((small_cover(path, tint, side), info)).style(
+                    Style::new()
+                        .width(Size::Fill)
+                        .gap(14.)
+                        .align_items(AlignItems::End),
+                ),
+                list,
+            ))
+            .style(Style::new().width(Size::Fill).gap(14.)),
+        )
+        .scrollbar(scrollbar(fg))
+        .style(Style::new().width(Size::Fill).height(Size::Fill))
+        .boxed()
+    }
+}
+
+/// An album's songs in their order on the record: disc, then track.
+fn album_songs<'a>(album: &Album, orchestra: &'a Orchestra) -> Vec<&'a Song> {
+    let mut songs: Vec<&Song> = album
+        .songs
+        .iter()
+        .filter_map(|id| orchestra.get_song(id))
+        .collect();
+    songs.sort_by_key(|s| (s.disc, s.track));
+    songs
+}
+
+fn number(n: String, fg: Color) -> Body {
+    cell(
+        &n,
+        Size::px(22.),
+        TextStyle::new()
+            .font_size(11.)
+            .font_family(Iosevka.name())
+            .alignment(Alignment::End)
+            .color(fg.with_alpha(110))
+            .wrap(false),
+    )
+    .boxed()
+}
