@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use mtk::{
     Color, Edges, JustifyContent, ObjectFit, Overflow, Size, Style, TransitionProperty,
@@ -82,8 +82,23 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
             let (_, tint) = album_art(Some(a), &orch, fg);
             hue_key(tint)
         }),
+        4 => albums.sort_by_cached_key(|a| {
+            (
+                std::cmp::Reverse(data.listening.plays_of(&a.songs)),
+                a.name.to_lowercase(),
+            )
+        }),
         _ => albums.sort_by_cached_key(|a| a.name.to_lowercase()),
     }
+    // Under each cover, its plays when ordered by them, else its artist.
+    let plays: Option<Arc<HashMap<Id, u32>>> = (by == 4).then(|| {
+        Arc::new(
+            albums
+                .iter()
+                .map(|a| (a.id, data.listening.plays_of(&a.songs)))
+                .collect(),
+        )
+    });
 
     // Lay the tiles out, a group starting on a fresh row with its label.
     let mut tiles: Vec<Tile> = Vec::with_capacity(albums.len() + 16);
@@ -120,10 +135,16 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
                 Tile::Album(id) => {
                     let album = orch.get_album(&id);
                     let name = album.map_or(String::new(), |a| a.name.clone());
-                    let artist = album
-                        .and_then(|a| a.artist)
-                        .and_then(|id| orch.get_artist(&id))
-                        .map_or(String::new(), |a| a.name.clone());
+                    let artist = match &plays {
+                        Some(plays) => match plays.get(&id).copied().unwrap_or(0) {
+                            1 => "1 play".to_string(),
+                            n => format!("{n} plays"),
+                        },
+                        None => album
+                            .and_then(|a| a.artist)
+                            .and_then(|id| orch.get_artist(&id))
+                            .map_or(String::new(), |a| a.name.clone()),
+                    };
                     let (path, tint) = album_art(album, &orch, fg);
                     column((
                         async_image(path).fit(ObjectFit::Cover).style(

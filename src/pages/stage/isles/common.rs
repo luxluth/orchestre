@@ -229,6 +229,7 @@ pub(super) fn track_row(
     lead: Body,
     title: &str,
     sub: Option<&str>,
+    aside: Option<Body>,
     length: &str,
     current: bool,
     fg: Color,
@@ -253,6 +254,7 @@ pub(super) fn track_row(
             sub.map(|s| line(s, style_text(11., FontWeight::NORMAL, dim(130)))),
         ))
         .style(Style::new().width(Size::Fill).flex_shrink(1.).gap(1.)),
+        aside,
         cell(
             length,
             Size::px(40.),
@@ -281,6 +283,25 @@ pub(super) fn track_row(
             .transition(TransitionProperty::Background, 120., Curve::ease_out()),
     )
     .on_event(EventKind::Click, move |_| Some(msg.clone()))
+}
+
+/// How many plays, in the table's figures.
+pub(super) fn plays_text(plays: u32, width: f32, fg: Color) -> Body {
+    cell(
+        &if plays == 1 {
+            "1 play".to_string()
+        } else {
+            format!("{plays} plays")
+        },
+        Size::px(width),
+        TextStyle::new()
+            .font_size(11.)
+            .font_family(Iosevka.name())
+            .alignment(Alignment::End)
+            .color(fg.with_alpha(if plays == 0 { 70 } else { 130 }))
+            .wrap(false),
+    )
+    .boxed()
 }
 
 pub(super) fn heading(s: &str, fg: Color) -> impl View<StageState, Message = StageMsg> + use<> {

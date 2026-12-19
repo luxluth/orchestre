@@ -20,7 +20,7 @@ pub(super) use self::common::{minutes, plural};
 pub use self::now_playing::volume;
 use super::{IsleKind, StageMsg, StageState, layout::IsleId};
 use crate::{
-    orchestra::{Orchestra, config::Config, lyrics::Lyrics, track::Id},
+    orchestra::{Orchestra, config::Config, listening::Listening, lyrics::Lyrics, track::Id},
     pages::player::{NowPlaying, PlayerState, now_playing},
 };
 
@@ -36,6 +36,7 @@ pub struct StageData<'a> {
     pub songs: Arc<Vec<Id>>,
     pub albums: Arc<Vec<Id>>,
     pub config: &'a Config,
+    pub listening: &'a Listening,
     /// The file the library is reading, while it re-reads the folders.
     pub scanning: Option<&'a str>,
 }
@@ -78,12 +79,12 @@ pub fn body(kind: IsleKind, by: u8, room: Room, state: &StageState, data: &Stage
 
 /// What a title shows after the isle's name: counts and lengths, or the
 /// subject of a detail isle.
-pub fn meta(kind: IsleKind, state: &StageState, data: &StageData) -> String {
+pub fn meta(kind: IsleKind, by: u8, state: &StageState, data: &StageData) -> String {
     let q = state.query.as_str();
     let orch = data.orchestra;
     match kind {
         IsleKind::Queue => queue::meta(data),
-        IsleKind::Tracks => tracks::meta(q, data),
+        IsleKind::Tracks => tracks::meta(q, by, data),
         IsleKind::Albums => albums::meta(q, data),
         IsleKind::Artists => artists::meta(q, data),
         IsleKind::Lyrics => lyrics::meta(data),

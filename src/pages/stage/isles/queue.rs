@@ -60,6 +60,7 @@ pub(super) fn body(room: Room, data: &StageData) -> Body {
             lead,
             song.map_or("", |s| s.title.as_str()),
             Some(&artist),
+            None,
             &song.map_or(String::new(), |s| {
                 s.duration.format_into_2_digit_seconds_multiple_part()
             }),

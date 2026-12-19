@@ -25,6 +25,7 @@ use crate::{
         Orchestra,
         audio::{GlobalPlayerCmd, MusicPlayer, PlayerMsg},
         config::{Config, ThemeChoice},
+        listening::{Heard, Listening},
         lyrics::Lyrics,
         mu_thread::{Mu, MuCommand, OrchestraMsg},
         track::{Album, Id, Song},
@@ -107,6 +108,36 @@ pub struct Supervisor {
     /// While the folders are read again from the settings: the file being
     /// read.
     pub scanning: Option<String>,
+    /// Plays and likes, saved in the data directory.
+    pub listening: Listening,
+    /// How much of the current track was heard, toward a play.
+    pub heard: Option<Heard>,
+}
+
+/// Takes the player's latest position toward a play of the current track,
+/// and saves the count when it becomes one.
+fn hear(state: &mut Supervisor) {
+    let (Some(song), Some(orch)) = (state.player.song_id(), state.orchestra.as_ref()) else {
+        return;
+    };
+    let length = orch.get_song(&song).map_or(Duration::ZERO, |s| s.duration);
+    let playing = state.player.is_playing();
+    if let Some(played) = Heard::hear(
+        &mut state.heard,
+        song,
+        state.player.elapsed,
+        playing,
+        length,
+    ) {
+        state.listening.count_play(played);
+        save_listening(&state.listening);
+    }
+}
+
+fn save_listening(listening: &Listening) {
+    if let Err(e) = listening.save() {
+        log::error!("failed to save {}: {e}", Listening::path().display());
+    }
 }
 
 /// Applies a change made in the settings panel, and saves it.
@@ -203,6 +234,11 @@ const READ_FOR: Duration = Duration::from_secs(3);
 fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
     match msg {
         AppMsg::Stage(StageMsg::Player(msg)) => return update(state, AppMsg::PlayerUi(msg)),
+        AppMsg::Stage(StageMsg::ToggleLike(song)) => {
+            state.listening.toggle_like(song);
+            save_listening(&state.listening);
+            return None;
+        }
         AppMsg::Stage(StageMsg::Settings(msg)) => {
             change_settings(state, msg);
             return None;
@@ -398,11 +434,13 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
             PlayerMsg::Tick(duration) => {
                 state.progress = duration;
                 state.player.elapsed = duration;
+                hear(state);
             }
             PlayerMsg::State(snapshot) => {
                 state.progress = snapshot.elapsed;
                 state.player.elapsed = snapshot.elapsed;
                 state.player.snapshot = Some(snapshot);
+                hear(state);
             }
         },
         // Handled in `update`.
@@ -522,6 +560,7 @@ fn render_page(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + 
                     songs: state.songs.clone(),
                     albums: state.albums.clone(),
                     config: &state.config,
+                    listening: &state.listening,
                     scanning: state.scanning.as_deref(),
                 },
                 state.theme,
@@ -572,6 +611,8 @@ fn main() {
         orchestra: None,
         config: config.clone(),
         scanning: None,
+        listening: Listening::load(),
+        heard: None,
     };
 
     let progress_ref = orchestra_mgr.progress_raw.clone();

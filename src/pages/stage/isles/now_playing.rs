@@ -1,6 +1,6 @@
 use mtk::{
-    AlignItems, BoxShadow, Color, JustifyContent, ObjectFit, Overflow, Size, Style, TextStyle,
-    TransitionProperty,
+    AlignItems, BoxShadow, Color, Edges, JustifyContent, ObjectFit, Overflow, PositionStrategy,
+    Size, Style, TextStyle, TransitionProperty,
     animation::Curve,
     text_property::{Alignment, FontWeight},
     ui::{
@@ -20,7 +20,9 @@ use crate::{
     orchestra::{Orchestra, audio::LoopMode},
     pages::{
         TimeFormat,
-        player::{NowPlaying, PlayerState, PlayerUiMsg, play_pause_icon, progress, volume_icon},
+        player::{
+            FLIGHT, NowPlaying, PlayerState, PlayerUiMsg, play_pause_icon, progress, volume_icon,
+        },
         stage::{IsleKind, StageMsg, StageState, layout::IsleId},
     },
     widgets::scrubber::scrubber,
@@ -65,7 +67,7 @@ pub(super) fn body(room: Room, stage: &StageState, data: &StageData) -> Body {
                 column((
                     credits(&np, fg, title, room.id, data.orchestra),
                     timeline(state, &np, fg),
-                    controls(state, fg),
+                    controls(state, fg, data, col),
                 ))
                 .style(Style::new().width(Size::Fill).gap(4.)),
             ))
@@ -93,7 +95,7 @@ pub(super) fn body(room: Room, stage: &StageState, data: &StageData) -> Body {
             column((
                 credits(&np, fg, title, room.id, data.orchestra),
                 timeline(state, &np, fg),
-                controls(state, fg),
+                controls(state, fg, data, side),
             ))
             .style(Style::new().width(Size::Fill).gap(4.)),
         ))
@@ -116,7 +118,7 @@ pub(super) fn body(room: Room, stage: &StageState, data: &StageData) -> Body {
                 credits(&np, fg, title, room.id, data.orchestra),
                 spacer().style(Style::new().height(Size::Fill)),
                 timeline(state, &np, fg),
-                controls(state, fg),
+                controls(state, fg, data, w - side - 18.),
             ))
             .style(Style::new().width(Size::Fill).height(Size::Fill)),
         ))
@@ -139,7 +141,7 @@ pub(super) fn body(room: Room, stage: &StageState, data: &StageData) -> Body {
         column((
             credits(&np, fg, title, room.id, data.orchestra),
             timeline(state, &np, fg),
-            controls(state, fg),
+            controls(state, fg, data, w),
         ))
         .style(Style::new().width(Size::Fill).gap(4.).flex_shrink(0.)),
     ))
@@ -243,7 +245,20 @@ fn timeline(
     )
 }
 
-fn controls(state: &PlayerState, fg: Color) -> impl View<StageState, Message = StageMsg> + use<> {
+/// The transport, centred, and the heart on the left. Where the width is
+/// short, the transport closes up to leave the heart room; shorter still,
+/// the heart joins the row.
+fn controls(
+    state: &PlayerState,
+    fg: Color,
+    data: &StageData,
+    width: f32,
+) -> impl View<StageState, Message = StageMsg> + use<> {
+    // The transport's icons, and the heart's room on either side of it.
+    const ICONS: f32 = 16. + 18. + 26. + 18. + 16.;
+    const HEART: f32 = 25. + 8.;
+    let gap = ((width - 2. * HEART - ICONS) / 4.).clamp(8., 18.);
+    let inline = ICONS + 4. * gap + 2. * HEART > width;
     let snapshot = state.snapshot.as_ref();
     let shuffled = snapshot.is_some_and(|s| s.is_shuffled);
     let looping = snapshot.map_or(LoopMode::Off, |s| s.loop_mode);
@@ -284,16 +299,39 @@ fn controls(state: &PlayerState, fg: Color) -> impl View<StageState, Message = S
             PlayerUiMsg::CycleLoop,
         ),
     ))
-    .style(Style::new().gap(18.).align_items(AlignItems::Center));
+    .style(Style::new().gap(gap).align_items(AlignItems::Center));
 
-    container((transport,)).style(
-        Style::new()
-            .width(Size::Fill)
-            .height(Size::px(CONTROLS_H))
-            .flex_shrink(0.)
-            .align_items(AlignItems::Center)
-            .justify_content(JustifyContent::Center),
-    )
+    let heart = state.song_id().map(|song| {
+        let liked = data.listening.liked(&song);
+        let style = if inline {
+            Style::new()
+        } else {
+            Style::new().position(PositionStrategy::absolute().left(0.))
+        };
+        container((glyph(icons::HEART, fg, 17., liked),))
+            .style(
+                style
+                    .padding(Edges::all(4.))
+                    .opacity(if liked { 0.95 } else { 0.45 })
+                    .on_hover(|s| s.opacity(1.))
+                    .on_active(|s| s.scale(0.85))
+                    .transition(TransitionProperty::Opacity, 150., Curve::ease_in_out())
+                    .transition(TransitionProperty::Transform, 160., Curve::spring(FLIGHT)),
+            )
+            .on_event(EventKind::Click, move |_| Some(StageMsg::ToggleLike(song)))
+    });
+
+    let row_style = Style::new()
+        .width(Size::Fill)
+        .height(Size::px(CONTROLS_H))
+        .flex_shrink(0.)
+        .align_items(AlignItems::Center)
+        .justify_content(JustifyContent::Center);
+    if inline {
+        row((heart, transport)).style(row_style.gap(gap)).boxed()
+    } else {
+        container((transport, heart)).style(row_style).boxed()
+    }
 }
 
 /// Title, artists and album, and the file's format.
@@ -352,9 +390,11 @@ fn cover(np: &NowPlaying, side: f32) -> impl View<StageState, Message = StageMsg
             .bg_color(np.bg)
             .border(1., mtk::rgba!(128, 128, 128, 56))
             .box_shadow(
-                BoxShadow::drop(mtk::rgba!(0, 0, 0, 90))
-                    .offset(0., (side * 0.03).clamp(3., 12.))
-                    .blur((side * 0.1).clamp(10., 40.)),
+                // Soft: light, wide and barely lifted, so the cover rests
+                // on the isle rather than floating over it.
+                BoxShadow::drop(mtk::rgba!(0, 0, 0, 45))
+                    .offset(0., (side * 0.02).clamp(2., 8.))
+                    .blur((side * 0.14).clamp(14., 56.)),
             ),
     )
 }

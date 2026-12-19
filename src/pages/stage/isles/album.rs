@@ -6,7 +6,7 @@ use mtk::{
     ui::{
         BoxedViewExt, ViewStyleExt,
         keyed::{keyed, keyed_sequence},
-        widgets::{column, row, scroll_view},
+        widgets::{column, container, row, scroll_view, spacer},
     },
 };
 
@@ -58,6 +58,16 @@ pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
     }
     facts.push(plural(songs.len(), "track"));
     facts.push(minutes(total));
+    let plays = data.listening.plays_of(&album.songs);
+    if plays > 0 {
+        facts.push(plural(plays as usize, "play"));
+    }
+    // The most played track's bar is full; the others, in proportion.
+    let most = songs
+        .iter()
+        .map(|s| data.listening.plays(&s.id))
+        .max()
+        .unwrap_or(0);
 
     let wide = w >= 520. && h >= 220.;
     let side = if wide {
@@ -124,6 +134,7 @@ pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
                 number(n, fg),
                 &song.title,
                 None,
+                (most > 0).then(|| play_bar(data.listening.plays(&song.id), most, fg)),
                 &song.duration.format_into_2_digit_seconds_multiple_part(),
                 playing == Some(song.id),
                 fg,
@@ -207,6 +218,27 @@ fn album_songs<'a>(album: &Album, orchestra: &'a Orchestra) -> Vec<&'a Song> {
         .collect();
     songs.sort_by_key(|s| (s.disc, s.track));
     songs
+}
+
+/// A track's plays as a short bar, the album's most played being the
+/// longest. Shown only once something on the album was played.
+fn play_bar(plays: u32, most: u32, fg: Color) -> Body {
+    const LONGEST: f32 = 44.;
+    let len = 4. + (LONGEST - 4.) * plays as f32 / most.max(1) as f32;
+    container((spacer().style(
+        Style::new()
+            .width(Size::px(if plays == 0 { 0. } else { len }))
+            .height(Size::px(3.))
+            .corner_radius(2.)
+            .bg_color(fg.with_alpha(90)),
+    ),))
+    .style(
+        Style::new()
+            .width(Size::px(LONGEST))
+            .flex_shrink(0.)
+            .align_items(AlignItems::Center),
+    )
+    .boxed()
 }
 
 fn number(n: String, fg: Color) -> Body {

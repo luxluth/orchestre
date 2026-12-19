@@ -12,10 +12,14 @@ use mtk::{
 
 use super::{
     Body, Room, StageData,
-    common::{artist_links, artists_of, cell, hit, link, links, note, scrollbar, style_text},
+    common::{
+        artist_links, artists_of, cell, glyph, hit, link, links, note, plays_text, scrollbar,
+        style_text,
+    },
 };
 use crate::{
     fonts::Font::Iosevka,
+    icons,
     orchestra::track::{Id, Song},
     pages::{
         TimeFormat,
@@ -25,8 +29,11 @@ use crate::{
 
 const TRACK_ROW: f32 = 34.;
 
-pub(super) fn meta(query: &str, data: &StageData) -> String {
-    songs_matching(query, data).len().to_string()
+/// The ordering that shows liked tracks only.
+const LIKED: u8 = 5;
+
+pub(super) fn meta(query: &str, by: u8, data: &StageData) -> String {
+    songs_matching(query, by, data).len().to_string()
 }
 
 /// Every track, one per row: title, then artist, album and length as the
@@ -36,17 +43,17 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
         w, fg, id: from, ..
     } = room;
     let orchestra = data.orchestra.clone();
-    let mut list: Vec<&Song> = songs_matching(query, data);
+    let mut list: Vec<&Song> = songs_matching(query, by, data);
     if list.is_empty() {
-        return note(
-            if query.is_empty() {
-                "No tracks"
-            } else {
-                "No match"
-            },
-            None,
-            fg,
-        );
+        return match (by, query.is_empty()) {
+            (LIKED, true) => note(
+                "No liked tracks",
+                Some("Like one with the heart in Now playing"),
+                fg,
+            ),
+            (_, true) => note("No tracks", None, fg),
+            _ => note("No match", None, fg),
+        };
     }
     match by {
         // Newest first: when the file came into the library.
@@ -64,13 +71,30 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
                 s.track,
             )
         }),
-        _ => list.sort_by(|a, b| b.duration.cmp(&a.duration)),
+        3 => list.sort_by(|a, b| b.duration.cmp(&a.duration)),
+        // Liked only (see `songs_matching`), newest first.
+        LIKED => list.sort_by(|a, b| b.created_at.cmp(&a.created_at)),
+        // Most played first; among equals, newest first.
+        _ => list.sort_by(|a, b| {
+            let plays = |s: &Song| data.listening.plays(&s.id);
+            plays(b)
+                .cmp(&plays(a))
+                .then(b.created_at.cmp(&a.created_at))
+        }),
     }
     let songs: Arc<Vec<Id>> = Arc::new(list.iter().map(|s| s.id).collect());
     let playing = data.player.song_id();
-    let show_artist = w >= 330.;
-    let show_album = w >= 560.;
-    let column_w = ((w - 60.) / if show_album { 3.2 } else { 2.2 }).max(80.);
+    // The plays, when shown, take their room first; the other columns come
+    // as what is left allows.
+    let show_plays = by == 4 || w >= 700.;
+    let free = w - if show_plays { 70. } else { 0. };
+    let show_artist = free >= 330.;
+    let show_album = free >= 560.;
+    let column_w = ((free - 60.) / if show_album { 3.2 } else { 2.2 }).max(80.);
+    // Counted now: rows are drawn later, as they scroll into view.
+    let plays: Arc<Vec<u32>> = Arc::new(list.iter().map(|s| data.listening.plays(&s.id)).collect());
+    let liked: Arc<Vec<bool>> =
+        Arc::new(list.iter().map(|s| data.listening.liked(&s.id)).collect());
 
     virtual_list_count(songs.len(), TRACK_ROW, move |i| {
         let song = orchestra.get_song(&songs[i]);
@@ -87,6 +111,7 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
         let current = playing.is_some() && playing == song.map(|s| s.id);
         let dim = |a: u8| if current { fg } else { fg.with_alpha(a) };
         let songs = songs.clone();
+        let heart = liked[i].then(|| glyph(icons::HEART, dim(150), 11., true));
 
         row((
             cell(
@@ -102,6 +127,7 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
                     dim(230),
                 ),
             ),
+            heart,
             show_artist.then(|| {
                 container((links(
                     artist_links(&artist_ids, &orchestra, from),
@@ -125,6 +151,7 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
                     }),
                 )
             }),
+            show_plays.then(|| plays_text(plays[i], 56., dim(255))),
             cell(
                 &length,
                 Size::px(40.),
@@ -167,12 +194,14 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
     .boxed()
 }
 
-fn songs_matching<'a>(query: &str, data: &StageData<'a>) -> Vec<&'a Song> {
+/// The tracks the search finds; liked ones only when the isle shows those.
+fn songs_matching<'a>(query: &str, by: u8, data: &StageData<'a>) -> Vec<&'a Song> {
     let q = query.trim().to_lowercase();
     let orch = data.orchestra;
     data.songs
         .iter()
         .filter_map(|id| orch.get_song(id))
+        .filter(|s| by != LIKED || data.listening.liked(&s.id))
         .filter(|s| {
             q.is_empty()
                 || hit(&q, &s.title)

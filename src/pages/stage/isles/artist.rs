@@ -13,8 +13,8 @@ use mtk::{
 use super::{
     Body, Room, StageData,
     common::{
-        album_art, album_strip, artist_albums, button, heading, line, minutes, note, plural,
-        scrollbar, small_cover, style_text, track_row,
+        album_art, album_strip, artist_albums, button, heading, line, minutes, note, plays_text,
+        plural, scrollbar, small_cover, style_text, track_row,
     },
 };
 use crate::{
@@ -76,12 +76,16 @@ pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
             .justify_content(JustifyContent::Center),
     );
 
-    let facts = [
+    let plays = data.listening.plays_of(songs.iter().map(|s| &s.id));
+    let mut facts = vec![
         plural(albums.len(), "album"),
         plural(songs.len(), "track"),
         minutes(total),
-    ]
-    .join(" · ");
+    ];
+    if plays > 0 {
+        facts.push(plural(plays as usize, "play"));
+    }
+    let facts = facts.join(" · ");
     let head = row((
         monogram,
         column((
@@ -135,6 +139,7 @@ pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
                 small_cover(path, tint, 28.).boxed(),
                 &song.title,
                 album.map(|a| a.name.as_str()),
+                None,
                 &song.duration.format_into_2_digit_seconds_multiple_part(),
                 playing == Some(song.id),
                 fg,
@@ -157,6 +162,7 @@ pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
                 ))
                 .style(Style::new().width(Size::Fill).gap(8.))
             }),
+            most_played(&songs, room, data),
             column((
                 heading("Tracks", fg),
                 column(tracks).style(Style::new().width(Size::Fill).gap(1.)),
@@ -173,4 +179,52 @@ pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
     .scrollbar(scrollbar(fg))
     .style(Style::new().width(Size::Fill).height(Size::Fill))
     .boxed()
+}
+
+/// Their five most played tracks, most first; played ones only, and nothing
+/// until something was.
+fn most_played(songs: &[&Song], room: Room, data: &StageData) -> Option<Body> {
+    let Room { fg, .. } = room;
+    let orch = data.orchestra;
+    let mut top: Vec<(&Song, u32)> = songs
+        .iter()
+        .map(|s| (*s, data.listening.plays(&s.id)))
+        .filter(|(_, n)| *n > 0)
+        .collect();
+    if top.is_empty() {
+        return None;
+    }
+    top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.title.cmp(&b.0.title)));
+    top.truncate(5);
+    let ids: Arc<Vec<Id>> = Arc::new(top.iter().map(|(s, _)| s.id).collect());
+    let playing = data.player.song_id();
+    let rows = keyed_sequence(top.iter().enumerate().map(|(i, (song, n))| {
+        let album = song.album.and_then(|a| orch.get_album(&a));
+        let (path, tint) = album_art(album, orch, fg);
+        keyed(
+            song.id,
+            track_row(
+                small_cover(path, tint, 28.).boxed(),
+                &song.title,
+                album.map(|a| a.name.as_str()),
+                Some(plays_text(*n, 64., fg)),
+                &song.duration.format_into_2_digit_seconds_multiple_part(),
+                playing == Some(song.id),
+                fg,
+                StageMsg::PlaySongs {
+                    songs: ids.clone(),
+                    start: i,
+                    shuffle: false,
+                },
+            ),
+        )
+    }));
+    Some(
+        column((
+            heading("Most played", fg),
+            column(rows).style(Style::new().width(Size::Fill).gap(1.)),
+        ))
+        .style(Style::new().width(Size::Fill).gap(6.))
+        .boxed(),
+    )
 }

@@ -25,7 +25,8 @@ pub(super) fn meta(query: &str, data: &StageData) -> String {
 }
 
 /// Everyone in the library. By tracks: a cloud of names, the more tracks
-/// the larger; A–Z: a list with their counts. Clicking a name opens them.
+/// the larger; A–Z: a list with their counts; by plays: the cloud again,
+/// the more played the larger. Clicking a name opens them.
 pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
     let Room { fg, id: from, .. } = room;
     let orch = data.orchestra;
@@ -61,6 +62,7 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
                     spacer().style(Style::new().width(Size::px(0.))).boxed(),
                     &name(&id),
                     None,
+                    None,
                     &n.to_string(),
                     false,
                     fg,
@@ -77,8 +79,18 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
             .boxed();
     }
 
-    // Four sizes only, by how many tracks against the most anyone has: few
-    // sizes read as tiers, and each is rasterized apart (see `style_text`).
+    // By plays, the cloud weighs each artist by how much their tracks
+    // were played.
+    if by == 2 {
+        let plays = artist_plays(data);
+        for (id, n) in &mut artists {
+            *n = plays.get(id).copied().unwrap_or(0) as usize;
+        }
+    }
+
+    // Four sizes only, by how many tracks (or plays) against the most anyone
+    // has: few sizes read as tiers, and each is rasterized apart (see
+    // `style_text`).
     let most = artists.iter().map(|(_, n)| *n).max().unwrap_or(1).max(1) as f32;
     let words = keyed_sequence(artists.iter().map(|(id, n)| {
         let t = (*n as f32 / most).sqrt();
@@ -121,6 +133,21 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
     .scrollbar(scrollbar(fg))
     .style(Style::new().width(Size::Fill).height(Size::Fill))
     .boxed()
+}
+
+/// How many times each artist's tracks were played, all together.
+fn artist_plays(data: &StageData) -> HashMap<Id, u32> {
+    let orch = data.orchestra;
+    let mut plays: HashMap<Id, u32> = HashMap::new();
+    for song in data.songs.iter().filter_map(|id| orch.get_song(id)) {
+        let n = data.listening.plays(&song.id);
+        if n > 0 {
+            for a in &song.artists {
+                *plays.entry(*a).or_default() += n;
+            }
+        }
+    }
+    plays
 }
 
 /// Every artist matching the search, with how many tracks of theirs the

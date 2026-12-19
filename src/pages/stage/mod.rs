@@ -109,9 +109,9 @@ impl IsleKind {
     /// its title; the first is the default. Other isles have none.
     pub fn orders(self) -> &'static [&'static str] {
         match self {
-            IsleKind::Albums => &["a–z", "year", "artist", "color"],
-            IsleKind::Tracks => &["recent", "title", "artist", "length"],
-            IsleKind::Artists => &["tracks", "a–z"],
+            IsleKind::Albums => &["a–z", "year", "artist", "color", "plays"],
+            IsleKind::Tracks => &["recent", "title", "artist", "length", "plays", "liked"],
+            IsleKind::Artists => &["tracks", "a–z", "plays"],
             _ => &[],
         }
     }
@@ -316,6 +316,8 @@ pub enum StageMsg {
     Player(PlayerUiMsg),
     /// Opens or closes the settings panel.
     ToggleSettings,
+    /// Likes the song, or stops liking it.
+    ToggleLike(Id),
     /// A change in the settings panel, for the app to apply and save.
     Settings(settings::SettingsMsg),
     /// Plays these songs, from the one at this index, or all of them
@@ -565,7 +567,10 @@ impl StageState {
                 }
             }
             // Handled by the app.
-            StageMsg::Player(_) | StageMsg::PlaySongs { .. } | StageMsg::Settings(_) => {}
+            StageMsg::Player(_)
+            | StageMsg::PlaySongs { .. }
+            | StageMsg::Settings(_)
+            | StageMsg::ToggleLike(_) => {}
             StageMsg::Open { kind, from } => self.open(kind, from),
             StageMsg::Search(q) => self.query = q,
             StageMsg::SetBy(id, by) => {
@@ -777,13 +782,14 @@ fn isle_view(
 
     // The title, up to the buttons: double-click it to grow the isle or fold
     // it back.
+    let meta = isles::meta(isle.kind, isle.by, state, data);
     let title = row((
         text(isle.kind.name()).style(Style::new().set_text_style(label(
             12.,
             FontWeight::SEMI_BOLD,
             fg.with_alpha(210),
         ))),
-        text(&isles::meta(isle.kind, state, data)).style(
+        text(&meta).style(
             Style::new().set_text_style(
                 TextStyle::new()
                     .font_size(11.)
@@ -820,42 +826,58 @@ fn isle_view(
     })
     .on_double_click(move |_, _| Some(StageMsg::ToggleExpand(isle.id)));
 
-    // A lens's ways of showing, when the title has room for them.
+    // A lens's ways of showing, all of them when the header has room beside
+    // the title, else the one in use, which moves to the next when clicked.
+    // Widths are guessed from the words: the header is built before it is
+    // measured.
     let orders = isle.kind.orders();
-    let chips = (!orders.is_empty() && r.w >= 340.).then(|| {
-        row(keyed_sequence(orders.iter().enumerate().map(
-            |(i, name)| {
-                let on = isle.by as usize == i;
-                keyed(
-                    i,
-                    text(name)
-                        .style(
-                            Style::new()
-                                .set_text_style(label(
-                                    11.,
-                                    FontWeight::MEDIUM,
-                                    fg.with_alpha(if on { 230 } else { 120 }),
-                                ))
-                                .padding(Edges::symmetric(8., 3.))
-                                .corner_radius(99.)
-                                .bg_color(if on {
-                                    fg.with_alpha(22)
-                                } else {
-                                    rgba!(0, 0, 0, 0)
-                                })
-                                .on_hover(move |s| s.bg_color(fg.with_alpha(16)))
-                                .transition(
-                                    TransitionProperty::Background,
-                                    120.,
-                                    Curve::ease_out(),
-                                ),
-                        )
-                        .on_event(EventKind::Click, move |_| {
-                            Some(StageMsg::SetBy(isle.id, i as u8))
-                        }),
+    let chip_w = |name: &str| name.chars().count() as f32 * 5.6 + 16.;
+    let all_w: f32 = orders.iter().map(|o| chip_w(o)).sum();
+    let title_w = isle.kind.name().len() as f32 * 7.4 + meta.len() as f32 * 6.8 + 8.;
+    let buttons_w = 56.;
+    let room = r.w - 2. - PAD_LEFT - PAD_RIGHT - buttons_w - title_w - 16.;
+    let shown: Vec<usize> = if all_w <= room {
+        (0..orders.len()).collect()
+    } else if r.w >= 220. {
+        vec![(isle.by as usize).min(orders.len().saturating_sub(1))]
+    } else {
+        Vec::new()
+    };
+    let cycle = shown.len() == 1 && orders.len() > 1;
+    let chips = (!orders.is_empty() && !shown.is_empty()).then(|| {
+        row(keyed_sequence(shown.into_iter().map(|i| {
+            let name = orders[i];
+            let on = isle.by as usize == i;
+            let to = if cycle { (i + 1) % orders.len() } else { i };
+            keyed(
+                i,
+                row((
+                    text(name).style(Style::new().set_text_style(label(
+                        11.,
+                        FontWeight::MEDIUM,
+                        fg.with_alpha(if on { 230 } else { 120 }),
+                    ))),
+                    cycle.then(|| icon::<StageMsg>(icons::CHEVRON_DOWN, fg.with_alpha(160), 10.)),
+                ))
+                .style(
+                    Style::new()
+                        .gap(3.)
+                        .align_items(AlignItems::Center)
+                        .padding(Edges::symmetric(8., 3.))
+                        .corner_radius(99.)
+                        .bg_color(if on {
+                            fg.with_alpha(22)
+                        } else {
+                            rgba!(0, 0, 0, 0)
+                        })
+                        .on_hover(move |s| s.bg_color(fg.with_alpha(16)))
+                        .transition(TransitionProperty::Background, 120., Curve::ease_out()),
                 )
-            },
-        )))
+                .on_event(EventKind::Click, move |_| {
+                    Some(StageMsg::SetBy(isle.id, to as u8))
+                }),
+            )
+        })))
         .style(
             Style::new()
                 .gap(2.)

@@ -119,7 +119,7 @@ pub(super) fn body(room: Room, state: &StageState, data: &StageData) -> Body {
 /// the way down, lit, the others fading with their distance from it. Word-
 /// synced lines sweep a soft highlight across each word with a spring lift,
 /// and `>= 5s` intros or gaps render as three animated dots. Toward the top
-/// and bottom, lines fade into the isle.
+/// and bottom, synced lines fade into the isle.
 pub(super) fn lines(room: Room, state: &StageState, data: &StageData) -> Body {
     let fg = room.fg;
     if data.player.song_id().is_none() {
@@ -145,9 +145,9 @@ pub(super) fn lines(room: Room, state: &StageState, data: &StageData) -> Body {
         }));
         let lines = scroll_view(column(lines).style(Style::new().width(Size::Fill).gap(6.)))
             .style(Style::new().width(Size::Fill).height(Size::Fill));
-        return container((lines, fade(room, true), fade(room, false)))
-            .style(Style::new().width(Size::Fill).height(Size::Fill))
-            .boxed();
+        // A page to read, scrolled by hand: no fades, which would hide its
+        // first lines.
+        return lines.boxed();
     }
 
     let song = lyrics.song;
