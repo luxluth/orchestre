@@ -1,7 +1,88 @@
 [package]
 name = "orchestre"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 edition = "2024"
+description = "The only music player you'll ever need"
+authors = ["luxluth <delphin.blehoussi93@gmail.com>"]
+license = "GPL-3.0-or-later"
+repository = "https://github.com/luxluth/orchestre"
+
+[package.metadata.deb]
+maintainer = "luxluth <delphin.blehoussi93@gmail.com>"
+section = "sound"
+priority = "optional"
+depends = "$auto, libvulkan1, libwayland-client0, libxkbcommon0"
+assets = [
+  [
+    "target/release/orchestre",
+    "usr/bin/",
+    "755",
+  ],
+  [
+    "packaging/orchestre.desktop",
+    "usr/share/applications/",
+    "644",
+  ],
+  [
+    "assets/icons/16x16.png",
+    "usr/share/icons/hicolor/16x16/apps/orchestre.png",
+    "644",
+  ],
+  [
+    "assets/icons/32x32.png",
+    "usr/share/icons/hicolor/32x32/apps/orchestre.png",
+    "644",
+  ],
+  [
+    "assets/icons/48x48.png",
+    "usr/share/icons/hicolor/48x48/apps/orchestre.png",
+    "644",
+  ],
+  [
+    "assets/icons/32x32@2x.png",
+    "usr/share/icons/hicolor/64x64/apps/orchestre.png",
+    "644",
+  ],
+  [
+    "assets/icons/128x128.png",
+    "usr/share/icons/hicolor/128x128/apps/orchestre.png",
+    "644",
+  ],
+  [
+    "assets/icons/128x128@2x.png",
+    "usr/share/icons/hicolor/256x256/apps/orchestre.png",
+    "644",
+  ],
+  [
+    "assets/icons/256x256@2x.png",
+    "usr/share/icons/hicolor/512x512/apps/orchestre.png",
+    "644",
+  ],
+  [
+    "assets/icons/icon-symbolic.svg",
+    "usr/share/icons/hicolor/symbolic/apps/orchestre-symbolic.svg",
+    "644",
+  ],
+]
+
+[package.metadata.generate-rpm]
+assets = [
+  { source = "target/release/orchestre", dest = "/usr/bin/orchestre", mode = "755" },
+  { source = "packaging/orchestre.desktop", dest = "/usr/share/applications/orchestre.desktop", mode = "644" },
+  { source = "assets/icons/16x16.png", dest = "/usr/share/icons/hicolor/16x16/apps/orchestre.png", mode = "644" },
+  { source = "assets/icons/32x32.png", dest = "/usr/share/icons/hicolor/32x32/apps/orchestre.png", mode = "644" },
+  { source = "assets/icons/48x48.png", dest = "/usr/share/icons/hicolor/48x48/apps/orchestre.png", mode = "644" },
+  { source = "assets/icons/32x32@2x.png", dest = "/usr/share/icons/hicolor/64x64/apps/orchestre.png", mode = "644" },
+  { source = "assets/icons/128x128.png", dest = "/usr/share/icons/hicolor/128x128/apps/orchestre.png", mode = "644" },
+  { source = "assets/icons/128x128@2x.png", dest = "/usr/share/icons/hicolor/256x256/apps/orchestre.png", mode = "644" },
+  { source = "assets/icons/256x256@2x.png", dest = "/usr/share/icons/hicolor/512x512/apps/orchestre.png", mode = "644" },
+  { source = "assets/icons/icon-symbolic.svg", dest = "/usr/share/icons/hicolor/symbolic/apps/orchestre-symbolic.svg", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+"libvulkan.so.1()(64bit)" = "*"
+"libwayland-client.so.0()(64bit)" = "*"
+"libxkbcommon.so.0()(64bit)" = "*"
 
 [profile.dev]
 debug = "line-tables-only"
@@ -24,7 +105,7 @@ mime_guess = "2.0.5"
 # mtk-rs = "=0.1.0-beta.2"
 mtk-rs = { git = "https://github.com/luxluth/mtk.git", branch = "master" }
 rodio = { version = "0.23.0", features = ["symphonia-all"] }
-rust-i18n = "4.2"
+# rust-i18n = "4.2"
 rfd = "0.18.0"
 kmeans_colors = "0.7.1"
 palette = "0.7.7"

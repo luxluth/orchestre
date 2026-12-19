@@ -1,0 +1,51 @@
+# Maintainer: luxluth <delphin.blehoussi93@gmail.com>
+# Builds from this checkout: run `makepkg` from packaging/arch/.
+
+pkgname=orchestre
+pkgver=1.0.0beta.1
+pkgrel=1
+pkgdesc="The only music player you'll ever need"
+arch=('x86_64' 'aarch64')
+url="https://github.com/luxluth/orchestre"
+license=('GPL-3.0-or-later')
+depends=(
+  'alsa-lib'
+  'fontconfig'
+  'freetype2'
+  'gcc-libs'
+  'glibc'
+  'libxkbcommon'
+  'vulkan-icd-loader'
+  'wayland'
+)
+makedepends=('cargo' 'git')
+options=('!lto' '!debug')
+
+_root="$startdir/../.."
+
+# pkgver can't contain '-'. Dropping it (1.0.0beta.1) keeps pre-releases
+# sorting before the final release in pacman's version comparison.
+pkgver() {
+  sed -n 's/^version *= *"\(.*\)"/\1/p' "$_root/Cargo.toml" | head -n1 | tr -d -
+}
+
+build() {
+  cd "$_root"
+  RUSTC_WRAPPER= cargo build --release --locked
+}
+
+package() {
+  cd "$_root"
+  install -Dm755 target/release/orchestre "$pkgdir/usr/bin/orchestre"
+  install -Dm644 packaging/orchestre.desktop "$pkgdir/usr/share/applications/orchestre.desktop"
+
+  local icons=/usr/share/icons/hicolor
+  install -Dm644 assets/icons/16x16.png "$pkgdir$icons/16x16/apps/orchestre.png"
+  install -Dm644 assets/icons/32x32.png "$pkgdir$icons/32x32/apps/orchestre.png"
+  install -Dm644 assets/icons/48x48.png "$pkgdir$icons/48x48/apps/orchestre.png"
+  install -Dm644 assets/icons/32x32@2x.png "$pkgdir$icons/64x64/apps/orchestre.png"
+  install -Dm644 assets/icons/128x128.png "$pkgdir$icons/128x128/apps/orchestre.png"
+  install -Dm644 assets/icons/128x128@2x.png "$pkgdir$icons/256x256/apps/orchestre.png"
+  install -Dm644 assets/icons/256x256@2x.png "$pkgdir$icons/512x512/apps/orchestre.png"
+  install -Dm644 assets/icons/icon-symbolic.svg "$pkgdir$icons/symbolic/apps/orchestre-symbolic.svg"
+}

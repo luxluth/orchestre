@@ -1,0 +1,26 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+<rect x="100.5" y="100.5" width="823" height="823" rx="184.5" fill="#1E1E1E"/>
+<rect x="100.5" y="100.5" width="823" height="823" rx="184.5" stroke="#262626"/>
+<rect x="100.5" y="100.5" width="823" height="823" rx="184.5" fill="black" fill-opacity="0.2"/>
+<rect x="100.5" y="100.5" width="823" height="823" rx="184.5" stroke="#262626"/>
+<g filter="url(#filter2_ig_10_10)">
+<path d="M759.268 299.935C765.307 294.265 765.606 284.772 759.935 278.732C754.265 272.693 744.772 272.394 738.732 278.065L749 289L759.268 299.935ZM749 289L738.732 278.065L263.732 724.065L274 735L284.268 745.935L759.268 299.935L749 289ZM210.866 794.28L333.28 798.134L337.134 675.72L214.72 671.866L210.866 794.28Z" fill="white"/>
+</g>
+<defs>
+<filter id="filter2_ig_10_10" x="204.366" y="267.5" width="566.134" height="537.134" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+<feFlood flood-opacity="0" result="BackgroundImageFix"/>
+<feBlend mode="normal" in="SourceGraphic" in2="BackgroundImageFix" result="shape"/>
+<feColorMatrix in="SourceAlpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0" result="hardAlpha"/>
+<feOffset dy="4"/>
+<feGaussianBlur stdDeviation="2"/>
+<feComposite in2="hardAlpha" operator="arithmetic" k2="-1" k3="1"/>
+<feColorMatrix type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.25 0"/>
+<feBlend mode="normal" in2="shape" result="effect1_innerShadow_10_10"/>
+<feTurbulence type="fractalNoise" baseFrequency="0.52631580829620361 0.52631580829620361" numOctaves="3" seed="654" />
+<feDisplacementMap in="effect1_innerShadow_10_10" scale="13" xChannelSelector="R" yChannelSelector="G" result="displacedImage" width="100%" height="100%" />
+<feMerge result="effect2_texture_10_10">
+<feMergeNode in="displacedImage"/>
+</feMerge>
+</filter>
+</defs>
+</svg>

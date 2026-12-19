@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Orchestre
+Exec=orchestre
+Icon=orchestre
+Categories=AudioVideo;Audio;Player;
+StartupWMClass=orchestre
+Terminal=false
+Comment=The only music player you'll ever need
