@@ -2,11 +2,11 @@ use std::time::Duration;
 
 use mtk::{
     AlignItems, BackgroundClip, Color, ColorStop, Edges, FlexWrap, Length, LinearGradient,
-    Overflow, Size, Style, TransitionProperty,
+    Overflow, PointerEvents, PositionStrategy, Size, Style, TransitionProperty,
     animation::{Curve, Spring},
     text_property::FontWeight,
     ui::{
-        BoxedViewExt, EventKind, ViewEventExt, ViewStyleExt,
+        BoxedViewExt, EventKind, View, ViewEventExt, ViewStyleExt,
         keyed::{keyed, keyed_sequence},
         widgets::{column, container, row, scroll_view, spacer, text},
     },
@@ -39,6 +39,9 @@ const WORD_LIFT: Spring = Spring::new(1.0, 140.0, 21.0);
 /// Livelier spring for the three interlude dots.
 const DOT_SPRING: Spring = Spring::new(1.0, 120.0, 14.0);
 
+/// Height of the expanded isle's header: title, artist and progress.
+const HEADER_H: f32 = 84.;
+
 pub(super) fn meta(data: &StageData) -> String {
     match data.lyrics {
         Some(l) if l.synced => "synced".into(),
@@ -46,11 +49,78 @@ pub(super) fn meta(data: &StageData) -> String {
     }
 }
 
+/// The isle: its lyrics, under a header saying what plays once expanded.
+pub(super) fn body(room: Room, state: &StageState, data: &StageData) -> Body {
+    let np = data.now_playing().filter(|_| room.expanded);
+    let Some(np) = np else {
+        return lines(room, state, data);
+    };
+    let fg = room.fg;
+    let elapsed = data.player.scrub.unwrap_or(data.player.elapsed);
+    let done = if np.duration.is_zero() {
+        0.
+    } else {
+        (elapsed.as_secs_f32() / np.duration.as_secs_f32()).clamp(0., 1.)
+    };
+    let byline = match &np.album {
+        Some(album) => format!("{} · {album}", np.artists),
+        None => np.artists.clone(),
+    };
+    let header = column((
+        text(&np.title).style(Style::new().width(Size::Fill).set_text_style(style_text(
+            22.,
+            FontWeight::BOLD,
+            fg,
+        ))),
+        text(byline).style(Style::new().width(Size::Fill).set_text_style(style_text(
+            14.,
+            FontWeight::MEDIUM,
+            fg.with_alpha(170),
+        ))),
+        container((spacer().style(
+            Style::new()
+                .width(Size::percent(done))
+                .height(Size::Fill)
+                .corner_radius(1.)
+                .bg_color(fg.with_alpha(220))
+                // The player reports every 500 ms: in between, it glides.
+                .transition(TransitionProperty::Width, 500., Curve::linear()),
+        ),))
+        .style(
+            Style::new()
+                .width(Size::Fill)
+                .height(Size::px(2.))
+                .margin(Edges::all(0.).top(12.))
+                .corner_radius(1.)
+                .bg_color(fg.with_alpha(40)),
+        ),
+    ))
+    .style(
+        Style::new()
+            .width(Size::Fill)
+            .height(Size::px(HEADER_H))
+            .flex_shrink(0.)
+            .gap(3.),
+    );
+    let rest = Room {
+        h: (room.h - HEADER_H).max(0.),
+        ..room
+    };
+    column((
+        header,
+        container((lines(rest, state, data),))
+            .style(Style::new().width(Size::Fill).height(Size::Fill)),
+    ))
+    .style(Style::new().width(Size::Fill).height(Size::Fill))
+    .boxed()
+}
+
 /// Synced lyrics scroll on their own: the line being sung sits a third of
 /// the way down, lit, the others fading with their distance from it. Word-
 /// synced lines sweep a soft highlight across each word with a spring lift,
-/// and `>= 5s` intros or gaps render as three animated dots.
-pub(super) fn body(room: Room, state: &StageState, data: &StageData) -> Body {
+/// and `>= 5s` intros or gaps render as three animated dots. Toward the top
+/// and bottom, lines fade into the isle.
+pub(super) fn lines(room: Room, state: &StageState, data: &StageData) -> Body {
     let fg = room.fg;
     if data.player.song_id().is_none() {
         return note("Nothing playing", None, fg);
@@ -73,7 +143,9 @@ pub(super) fn body(room: Room, state: &StageState, data: &StageData) -> Body {
                 )),
             )
         }));
-        return scroll_view(column(lines).style(Style::new().width(Size::Fill).gap(6.)))
+        let lines = scroll_view(column(lines).style(Style::new().width(Size::Fill).gap(6.)))
+            .style(Style::new().width(Size::Fill).height(Size::Fill));
+        return container((lines, fade(room, true), fade(room, false)))
             .style(Style::new().width(Size::Fill).height(Size::Fill))
             .boxed();
     }
@@ -93,58 +165,136 @@ pub(super) fn body(room: Room, state: &StageState, data: &StageData) -> Body {
             .map(|i| heights.get(i).copied().unwrap_or(0.) + LYRIC_GAP)
             .sum()
     });
-    let shift = room.h * 0.32 - above;
+    // The sung line sits a third of the way down. Moved by hand, the
+    // lyrics go no further than their first or last line at that third.
+    let third = room.h * 0.32;
+    let shift = third - above;
+    let below: f32 = heights.iter().map(|h| h + LYRIC_GAP).sum::<f32>()
+        - heights.last().map_or(0., |h| h + LYRIC_GAP);
+    let (min, max) = (third - below - shift, third - shift);
+    let moved = state
+        .lyric_reading
+        .filter(|(id, _)| *id == song)
+        .map(|(_, moved)| moved);
+    let reading = moved.is_some();
 
     let lines = keyed_sequence(lyrics.lines.iter().enumerate().map(|(i, line)| {
         let distance = current.map_or(i + 1, |c| i.abs_diff(c));
         let past = current.is_some_and(|c| i < c);
         let active = current == Some(i);
         let next_up = current.map_or(i == 0, |c| i == c + 1);
+        let blur = if reading {
+            0.
+        } else {
+            line_blur(distance, size)
+        };
         let view = if line.interlude {
             interlude_line(song, i, line, active, past, pos, playing, size, fg)
         } else if !line.words.is_empty() {
             word_line(
-                song, i, line, active, next_up, distance, past, pos, playing, size, fg,
+                song, i, line, active, next_up, distance, past, reading, pos, playing, size, fg,
             )
         } else {
-            plain_synced_line(song, i, line, active, distance, past, size, fg)
+            plain_synced_line(song, i, line, active, distance, past, reading, size, fg)
         };
+        let view = container((view,))
+            .style(
+                Style::new()
+                    .width(Size::Fill)
+                    .flex_shrink(0.)
+                    .blur(blur)
+                    .transition(TransitionProperty::Blur, 420., Curve::ease_out()),
+            )
+            .boxed();
         keyed((song, i), view)
     }));
 
-    container((column(lines).style(
-        Style::new()
-            .width(Size::Fill)
-            .gap(LYRIC_GAP)
-            .translate(0., shift)
-            .transition(TransitionProperty::Transform, 700., Curve::spring(FLIGHT)),
-    ),))
+    container((
+        column(lines).style(
+            Style::new()
+                .width(Size::Fill)
+                .gap(LYRIC_GAP)
+                .translate(0., shift + moved.unwrap_or(0.))
+                .transition(
+                    TransitionProperty::Transform,
+                    if reading { 140. } else { 700. },
+                    if reading {
+                        Curve::ease_out()
+                    } else {
+                        Curve::spring(FLIGHT)
+                    },
+                ),
+        ),
+        fade(room, true),
+        fade(room, false),
+    ))
     .style(
         Style::new()
             .width(Size::Fill)
             .height(Size::Fill)
             .overflow(Overflow::Hidden),
     )
+    // A positive delta moves the lyrics down, back to earlier lines.
+    .on_wheel(move |_, wheel| {
+        Some(StageMsg::LyricsWheel {
+            song,
+            delta: wheel.delta_y,
+            min,
+            max,
+        })
+    })
     .boxed()
 }
 
-fn line_opacity(distance: usize, past: bool) -> f32 {
-    match distance {
-        0 => 1.,
-        _ if past => 0.26,
-        1 => 0.48,
-        2 => 0.36,
-        _ => 0.26,
-    }
+/// The isle's background over the first and last stretch of lines, so they
+/// fade into it rather than being cut.
+fn fade(room: Room, top: bool) -> impl View<StageState, Message = StageMsg> + use<> {
+    let h = (room.h * 0.2).clamp(20., 130.);
+    let edge = if top {
+        PositionStrategy::absolute().top(0.).left(0.)
+    } else {
+        PositionStrategy::absolute().bottom(0.).left(0.)
+    };
+    spacer().style(
+        Style::new()
+            .position(edge)
+            .width(Size::px(room.w))
+            .height(Size::px(h))
+            .bg_gradient(LinearGradient::new(
+                if top { 180. } else { 0. },
+                // Nearly solid at the edge, where a line is clipped.
+                [
+                    ColorStop::new(0., room.bg),
+                    ColorStop::new(0.35, room.bg.with_alpha(215)),
+                    ColorStop::new(1., room.bg.with_alpha(0)),
+                ],
+            ))
+            .pointer_events(PointerEvents::None),
+    )
 }
 
+/// Lines fade with their distance from the sung one; those already sung
+/// fade faster than those to come, so the eye goes forward. Read by hand,
+/// they all come up enough to read.
+fn line_opacity(distance: usize, past: bool, reading: bool) -> f32 {
+    const COMING: [f32; 5] = [1., 0.48, 0.38, 0.3, 0.25];
+    const SUNG: [f32; 5] = [1., 0.3, 0.24, 0.2, 0.17];
+    let steps = if past { SUNG } else { COMING };
+    let opacity = steps[distance.min(steps.len() - 1)];
+    if reading { opacity.max(0.55) } else { opacity }
+}
+
+/// Lines two or more away from the sung one go out of focus, more as they
+/// get further, in proportion to the text.
+fn line_blur(distance: usize, size: f32) -> f32 {
+    let steps = distance.saturating_sub(1).min(3) as f32;
+    steps * 0.8 * (size / 28.).max(0.6)
+}
+
+/// Lines shrink a little with their distance from the sung one.
 fn line_scale(distance: usize, past: bool) -> f32 {
-    match distance {
-        0 => 1.,
-        _ if past => 0.96,
-        1 => 0.97,
-        _ => 0.96,
-    }
+    let step = if past { 0.016 } else { 0.012 };
+    1. - step * distance.min(3) as f32
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -155,10 +305,11 @@ fn plain_synced_line(
     active: bool,
     distance: usize,
     past: bool,
+    reading: bool,
     size: f32,
     fg: Color,
 ) -> Body {
-    let opacity = line_opacity(distance, past);
+    let opacity = line_opacity(distance, past, reading);
     let scale = line_scale(distance, past);
     let lift = if active { -1.5 } else { 0. };
     let at = line.at.unwrap_or_default();
@@ -197,6 +348,7 @@ fn word_line(
     next_up: bool,
     distance: usize,
     past: bool,
+    reading: bool,
     pos: Duration,
     playing: bool,
     size: f32,
@@ -209,7 +361,7 @@ fn word_line(
     let container_opacity = if use_sweep {
         1.
     } else {
-        line_opacity(distance, past)
+        line_opacity(distance, past, reading)
     };
     let scale = line_scale(distance, past);
     let word_space = (size * 0.26).round();

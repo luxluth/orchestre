@@ -197,6 +197,9 @@ fn list_library(state: &mut Supervisor) {
     state.albums = Arc::new(albums.iter().map(|a| a.id).collect());
 }
 
+/// How long lyrics moved by hand stay where they were left.
+const READ_FOR: Duration = Duration::from_secs(3);
+
 fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
     match msg {
         AppMsg::Stage(StageMsg::Player(msg)) => return update(state, AppMsg::PlayerUi(msg)),
@@ -228,6 +231,18 @@ fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
             return None;
         }
         _ => {}
+    }
+    if let AppMsg::Stage(wheel @ StageMsg::LyricsWheel { .. }) = msg {
+        state.stage.update(wheel);
+        let turn = state.stage.lyric_turn;
+        return Some(Command::perform_async(
+            async move { std::thread::sleep(READ_FOR) },
+            move |()| AppMsg::Stage(StageMsg::LyricsFollow(turn)),
+        ));
+    }
+    if let AppMsg::PlayerUi(PlayerUiMsg::Seek(_)) = msg {
+        // A seek, from a lyric line or the timeline, goes back to following.
+        state.stage.lyric_reading = None;
     }
     if let AppMsg::LyricsTick(timer) = msg {
         return (timer == state.lyric_timer)

@@ -52,6 +52,8 @@ pub struct Room {
     pub w: f32,
     pub h: f32,
     pub fg: Color,
+    /// The isle's background, for what fades into it.
+    pub bg: Color,
     /// The isle is grown over the whole stage.
     pub expanded: bool,
     /// The isle these are for: what it opens, opens beside it.

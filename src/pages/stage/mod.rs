@@ -181,6 +181,12 @@ pub struct StageState {
     /// How tall each lyric line of this song is drawn, to scroll the one
     /// being sung into place.
     lyric_heights: Option<(Id, Vec<f32>)>,
+    /// Lyrics moved by hand with the wheel: this song's, this far from
+    /// where they follow the song.
+    pub lyric_reading: Option<(Id, f32)>,
+    /// Counts the wheel's turns over the lyrics; the timer that brings
+    /// them back only acts for the last.
+    pub lyric_turn: u64,
     /// Whether isles spring to their new rectangle. Off for the window's own
     /// resizing, which they follow at once.
     animate: bool,
@@ -211,6 +217,8 @@ impl StageState {
             resizing: None,
             moving: None,
             lyric_heights: None,
+            lyric_reading: None,
+            lyric_turn: 0,
             adding: false,
             settings: false,
             query: String::new(),
@@ -332,6 +340,16 @@ pub enum StageMsg {
     },
     /// A lyric line of this song was laid out this tall.
     LyricHeight(Id, usize, f32),
+    /// The wheel over this song's lyrics: moves them by `delta`, keeping
+    /// the move within `min..=max`.
+    LyricsWheel {
+        song: Id,
+        delta: f32,
+        min: f32,
+        max: f32,
+    },
+    /// The lyrics follow the song again, if no wheel turn came after this one.
+    LyricsFollow(u64),
     /// Escape: puts back an isle being moved, else closes the add menu,
     /// else folds the grown isle back.
     Dismiss,
@@ -569,6 +587,24 @@ impl StageState {
                     self.expanded = Some(id);
                 } else {
                     self.floating = Some(id);
+                }
+            }
+            StageMsg::LyricsWheel {
+                song,
+                delta,
+                min,
+                max,
+            } => {
+                let moved = match self.lyric_reading {
+                    Some((id, moved)) if id == song => moved,
+                    _ => 0.,
+                };
+                self.lyric_reading = Some((song, (moved + delta).clamp(min, max.max(min))));
+                self.lyric_turn += 1;
+            }
+            StageMsg::LyricsFollow(turn) => {
+                if turn == self.lyric_turn {
+                    self.lyric_reading = None;
                 }
             }
             StageMsg::LyricHeight(song, i, h) => {
@@ -857,6 +893,7 @@ fn isle_view(
         w: (r.w - 2. - PAD_LEFT - PAD_RIGHT - BODY_RIGHT).max(0.),
         h: (r.h - 2. - PAD_TOP - PAD_BOTTOM - HEADER_H - HEADER_GAP).max(0.),
         fg,
+        bg,
         expanded,
         id: isle.id,
     };

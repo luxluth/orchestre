@@ -77,7 +77,7 @@ pub(super) fn body(room: Room, stage: &StageState, data: &StageData) -> Body {
                     .gap(20.)
                     .justify_content(JustifyContent::Center),
             ),
-            container((lyrics::body(lyrics_room, stage, data),))
+            container((lyrics::lines(lyrics_room, stage, data),))
                 .style(Style::new().width(Size::Fill).height(Size::Fill)),
         ))
         .style(Style::new().width(Size::Fill).height(Size::Fill).gap(48.))
