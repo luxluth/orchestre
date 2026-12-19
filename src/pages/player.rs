@@ -94,6 +94,8 @@ pub struct NowPlaying {
     /// color that reads on it (as on the album page).
     pub bg: Color,
     pub fg: Color,
+    /// The cover's dominant color as it is, for what glows with it.
+    pub accent: Color,
     pub duration: Duration,
 }
 
@@ -115,6 +117,10 @@ pub fn now_playing(state: &PlayerState, orchestra: &Orchestra) -> Option<NowPlay
 
     // Always white on the cover's color: the color is darkened until white
     // reads on it.
+    let accent = cover
+        .swatches
+        .first()
+        .map_or(mtk::rgba!(89, 140, 255, 255), |s| s.to_color());
     let bg = cover
         .swatches
         .first()
@@ -142,6 +148,7 @@ pub fn now_playing(state: &PlayerState, orchestra: &Orchestra) -> Option<NowPlay
         cover: cover.get_path(),
         bg,
         fg,
+        accent,
         duration: song.duration,
     })
 }

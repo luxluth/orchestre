@@ -16,6 +16,7 @@ pub mod indexer;
 pub mod kmeans;
 pub mod lyrics;
 pub mod mu_thread;
+pub mod scope;
 pub mod session;
 pub mod source;
 pub mod track;

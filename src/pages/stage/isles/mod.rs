@@ -10,6 +10,7 @@ mod lyrics;
 mod now_playing;
 mod queue;
 mod tracks;
+mod visualizer;
 
 use std::{sync::Arc, time::Duration};
 
@@ -66,7 +67,7 @@ pub fn body(kind: IsleKind, by: u8, room: Room, state: &StageState, data: &Stage
         IsleKind::Queue => queue::body(room, data),
         IsleKind::Album(id) => album::body(id, room, data),
         IsleKind::Artist(id) => artist::body(id, room, data),
-        _ => common::note(kind.blurb(), None, room.fg),
+        IsleKind::Visualizer => visualizer::body(room, data),
     }
 }
 
