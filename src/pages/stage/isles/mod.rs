@@ -20,7 +20,7 @@ pub(super) use self::common::{minutes, plural};
 pub use self::now_playing::volume;
 use super::{IsleKind, StageMsg, StageState, layout::IsleId};
 use crate::{
-    orchestra::{Orchestra, lyrics::Lyrics, track::Id},
+    orchestra::{Orchestra, config::Config, lyrics::Lyrics, track::Id},
     pages::player::{NowPlaying, PlayerState, now_playing},
 };
 
@@ -35,6 +35,9 @@ pub struct StageData<'a> {
     /// Every song and every album, in the library's order.
     pub songs: Arc<Vec<Id>>,
     pub albums: Arc<Vec<Id>>,
+    pub config: &'a Config,
+    /// The file the library is reading, while it re-reads the folders.
+    pub scanning: Option<&'a str>,
 }
 
 impl StageData<'_> {

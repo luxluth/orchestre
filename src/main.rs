@@ -24,7 +24,7 @@ use crate::{
     orchestra::{
         Orchestra,
         audio::{GlobalPlayerCmd, MusicPlayer, PlayerMsg},
-        config::Config,
+        config::{Config, ThemeChoice},
         lyrics::Lyrics,
         mu_thread::{Mu, MuCommand, OrchestraMsg},
         track::{Album, Id, Song},
@@ -33,7 +33,7 @@ use crate::{
         Theme,
         landing::{LandingMsg, LandingState},
         player::{PlayerState, PlayerUiMsg},
-        stage::{IsleKind, StageMsg, StageState, isles::StageData},
+        stage::{IsleKind, StageMsg, StageState, isles::StageData, settings::SettingsMsg},
     },
 };
 
@@ -48,6 +48,8 @@ pub enum AppMsg {
     LyricsTick(u64),
     /// Escape, from anywhere: closes the innermost thing open.
     Escape,
+    /// The system's light or dark preference, at start and on change.
+    SystemTheme(Theme),
 }
 
 impl From<OrchestraMsg> for AppMsg {
@@ -95,8 +97,87 @@ pub struct Supervisor {
     /// When `player.elapsed` was last reported, to tell the position
     /// between the player's reports (every 500 ms).
     pub reported_at: Instant,
+    /// The theme in effect: the one chosen, or the system's.
     pub theme: Theme,
+    /// The system's preference, as last reported.
+    pub system_theme: Theme,
     pub orchestra: Option<Arc<Orchestra>>,
+    /// `orchestre.conf` as last read or written by the app.
+    pub config: Config,
+    /// While the folders are read again from the settings: the file being
+    /// read.
+    pub scanning: Option<String>,
+}
+
+/// Applies a change made in the settings panel, and saves it.
+fn change_settings(state: &mut Supervisor, msg: SettingsMsg) {
+    match msg {
+        SettingsMsg::PickFolder => {
+            let _ = state.mu_sx.send(MuCommand::PickFolder);
+        }
+        SettingsMsg::RemoveFolder(index) => {
+            let mut dirs = state.config.music_dirs.clone();
+            // The library keeps at least one folder.
+            if dirs.len() > 1 && index < dirs.len() {
+                dirs.remove(index);
+                set_music_dirs(state, dirs);
+            }
+        }
+        SettingsMsg::Rescan => {
+            state.scanning = Some(String::new());
+            let _ = state.mu_sx.send(MuCommand::Reindex);
+        }
+        SettingsMsg::SetTuning432(on) => {
+            save_config(state, |c| c.tuning_432 = on);
+            let _ = state.mp_sx.send(GlobalPlayerCmd::SetTuning432(on));
+        }
+        SettingsMsg::SetLevelLoudness(on) => {
+            save_config(state, |c| c.level_loudness = on);
+            let _ = state.mp_sx.send(GlobalPlayerCmd::SetLevelLoudness(on));
+        }
+        SettingsMsg::SetTheme(choice) => {
+            save_config(state, |c| c.theme = choice);
+            state.theme = theme_in_effect(&state.config, state.system_theme);
+        }
+        SettingsMsg::SetAccentFromCover(on) => {
+            save_config(state, |c| c.accent_from_cover = on);
+            state.player.accent_fixed = !on;
+        }
+    }
+}
+
+fn theme_in_effect(config: &Config, system: Theme) -> Theme {
+    match config.theme {
+        ThemeChoice::System => system,
+        ThemeChoice::Light => Theme::Light,
+        ThemeChoice::Dark => Theme::Dark,
+    }
+}
+
+/// The library thread saves the folders and reads them all again.
+fn set_music_dirs(state: &mut Supervisor, dirs: Vec<std::path::PathBuf>) {
+    let mut config = state.config.clone();
+    config.music_dirs.clear();
+    for dir in &dirs {
+        config.add_music_dir(dir.clone());
+    }
+    if config.music_dirs == state.config.music_dirs {
+        return;
+    }
+    state.config.music_dirs = config.music_dirs;
+    state.scanning = Some(String::new());
+    let _ = state.mu_sx.send(MuCommand::SetMusicDirs(dirs));
+}
+
+/// Changes one setting in `orchestre.conf`. The file is read again first,
+/// as the library thread does for the folders: each changes only its own.
+fn save_config(state: &mut Supervisor, change: impl Fn(&mut Config)) {
+    let mut on_disk = Config::load();
+    change(&mut on_disk);
+    change(&mut state.config);
+    if let Err(e) = on_disk.save() {
+        log::error!("failed to save {}: {e}", Config::path().display());
+    }
 }
 
 /// Lists the library's songs and albums in the order the stage starts from.
@@ -119,6 +200,10 @@ fn list_library(state: &mut Supervisor) {
 fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
     match msg {
         AppMsg::Stage(StageMsg::Player(msg)) => return update(state, AppMsg::PlayerUi(msg)),
+        AppMsg::Stage(StageMsg::Settings(msg)) => {
+            change_settings(state, msg);
+            return None;
+        }
         AppMsg::Stage(StageMsg::PlaySongs {
             songs,
             start,
@@ -226,6 +311,7 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 state.landing.log = None;
                 state.landing.is_indexing = true;
                 state.orchestra = Some(orch.clone());
+                state.scanning = None;
                 list_library(state);
                 state.current_page = Page::Stage;
             }
@@ -237,7 +323,18 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 state.landing.error = None;
             }
             OrchestraMsg::Indexing(file_path) => {
+                if state.scanning.is_some() {
+                    state.scanning = file_path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned());
+                }
                 state.landing.log = Some(format!("+ {}", file_path.as_os_str().to_string_lossy()))
+            }
+            // From the settings, on the stage: the folder joins the library.
+            OrchestraMsg::FolderPicked(folder) if state.current_page == Page::Stage => {
+                let mut dirs = state.config.music_dirs.clone();
+                dirs.push(folder);
+                set_music_dirs(state, dirs);
             }
             OrchestraMsg::FolderPicked(folder) => {
                 if !state.landing.music_dirs.contains(&folder) {
@@ -294,6 +391,10 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
             }
         },
         // Handled in `update`.
+        AppMsg::SystemTheme(theme) => {
+            state.system_theme = theme;
+            state.theme = theme_in_effect(&state.config, theme);
+        }
         AppMsg::Escape | AppMsg::LyricsTick(_) => {}
         AppMsg::Stage(msg) => {
             state.stage.update(msg);
@@ -368,7 +469,13 @@ fn app(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> {
         )
         // The one Escape handler: pages and the player each had their own,
         // and one press reached both.
-        .on_global_key_down(|_, k| k.is_escape().then_some(AppMsg::Escape));
+        .on_global_key_down(|_, k| k.is_escape().then_some(AppMsg::Escape))
+        .on_theme_changed(|_, theme| {
+            Some(AppMsg::SystemTheme(match theme {
+                mtk::winit::window::Theme::Dark => Theme::Dark,
+                mtk::winit::window::Theme::Light => Theme::Light,
+            }))
+        });
 
     // The window draws its own frame: rounded, with a hairline edge, and
     // resizable from every side. The stage's top bar is its title bar.
@@ -399,6 +506,8 @@ fn render_page(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + 
                     lyric_pos: state.lyric_pos,
                     songs: state.songs.clone(),
                     albums: state.albums.clone(),
+                    config: &state.config,
+                    scanning: state.scanning.as_deref(),
                 },
                 state.theme,
             )
@@ -422,6 +531,7 @@ fn main() {
     let (music_player, mp_sx) = MusicPlayer::new();
     let mu_sx = mu.sender();
 
+    let config = Config::load();
     let orchestra_mgr = Supervisor {
         mu_sx,
         mp_sx,
@@ -431,7 +541,10 @@ fn main() {
         landing: LandingState::default(),
         songs: Arc::default(),
         albums: Arc::default(),
-        player: PlayerState::default(),
+        player: PlayerState {
+            accent_fixed: !config.accent_from_cover,
+            ..PlayerState::default()
+        },
         stage: StageState::default(),
         lyrics: None,
         lyrics_song: None,
@@ -439,14 +552,20 @@ fn main() {
         lyric_pos: Duration::ZERO,
         lyric_timer: 0,
         reported_at: Instant::now(),
-        theme: Theme::Light,
+        theme: theme_in_effect(&config, Theme::Dark),
+        system_theme: Theme::Dark,
         orchestra: None,
+        config: config.clone(),
+        scanning: None,
     };
 
     let progress_ref = orchestra_mgr.progress_raw.clone();
     let _ = orchestra_mgr
         .mp_sx
-        .send(GlobalPlayerCmd::SetTuning432(Config::load().tuning_432));
+        .send(GlobalPlayerCmd::SetTuning432(config.tuning_432));
+    let _ = orchestra_mgr
+        .mp_sx
+        .send(GlobalPlayerCmd::SetLevelLoudness(config.level_loudness));
 
     let mut window = Window::with(orchestra_mgr, update, app);
     window = fonts::Font::Iosevka.load(window);

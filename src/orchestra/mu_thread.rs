@@ -15,7 +15,6 @@ pub enum MuCommand {
     /// Replaces the configured music folders, saves them, then re-indexes.
     SetMusicDirs(Vec<PathBuf>),
     /// Re-indexes every configured music folder.
-    #[allow(dead_code)] // no UI for it yet
     Reindex,
     /// Opens the system folder picker; answers with
     /// [`OrchestraMsg::FolderPicked`] unless cancelled.

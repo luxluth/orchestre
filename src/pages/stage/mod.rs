@@ -10,6 +10,7 @@
 pub mod isles;
 pub mod layout;
 mod saved;
+pub mod settings;
 
 use mtk::{
     AlignItems, BoxShadow, CursorIcon, Edges, Lens, ObjectFit, Overflow, PointerEvents,
@@ -173,6 +174,8 @@ pub struct StageState {
     moving: Option<Moving>,
     /// The add menu is open.
     pub adding: bool,
+    /// The settings panel is open.
+    pub settings: bool,
     /// What the search field holds: every lens shows only what matches it.
     pub query: String,
     /// How tall each lyric line of this song is drawn, to scroll the one
@@ -209,6 +212,7 @@ impl StageState {
             moving: None,
             lyric_heights: None,
             adding: false,
+            settings: false,
             query: String::new(),
             animate: true,
         }
@@ -302,6 +306,10 @@ pub enum StageMsg {
     Add(IsleKind),
     /// From an isle's controls, for the player.
     Player(PlayerUiMsg),
+    /// Opens or closes the settings panel.
+    ToggleSettings,
+    /// A change in the settings panel, for the app to apply and save.
+    Settings(settings::SettingsMsg),
     /// Plays these songs, from the one at this index, or all of them
     /// shuffled.
     PlaySongs {
@@ -517,7 +525,14 @@ impl StageState {
                     Some(id)
                 };
             }
-            StageMsg::ToggleAdd => self.adding = !self.adding,
+            StageMsg::ToggleAdd => {
+                self.adding = !self.adding;
+                self.settings = false;
+            }
+            StageMsg::ToggleSettings => {
+                self.settings = !self.settings;
+                self.adding = false;
+            }
             StageMsg::Add(kind) => {
                 if !kind.is_lens() && self.on_stage(kind) {
                     return;
@@ -532,7 +547,7 @@ impl StageState {
                 }
             }
             // Handled by the app.
-            StageMsg::Player(_) | StageMsg::PlaySongs { .. } => {}
+            StageMsg::Player(_) | StageMsg::PlaySongs { .. } | StageMsg::Settings(_) => {}
             StageMsg::Open { kind, from } => self.open(kind, from),
             StageMsg::Search(q) => self.query = q,
             StageMsg::SetBy(id, by) => {
@@ -571,6 +586,8 @@ impl StageState {
                     self.layout = m.base;
                 } else if self.adding {
                     self.adding = false;
+                } else if self.settings {
+                    self.settings = false;
                 } else if let Some(id) = self.floating {
                     self.update(StageMsg::Close(id));
                 } else {
@@ -1051,6 +1068,17 @@ fn top_bar(
     )
     .on_event(EventKind::Click, |_| Some(StageMsg::ToggleAdd));
 
+    let gear = container((icon(icons::SETTINGS, fg, 15.),))
+        .style(
+            Style::new()
+                .padding(Edges::all(7.))
+                .corner_radius(8.)
+                .bg_color(fg.with_alpha(if state.settings { 18 } else { 0 }))
+                .on_hover(move |s| s.bg_color(fg.with_alpha(18)))
+                .transition(TransitionProperty::Background, 120., Curve::ease_out()),
+        )
+        .on_event(EventKind::Click, |_| Some(StageMsg::ToggleSettings));
+
     let search = input_text()
         .placeholder("Search the library".to_string())
         .style(
@@ -1101,6 +1129,7 @@ fn top_bar(
             spacer().style(Style::new().width(Size::Fill)),
             isles::volume(data.player, fg),
             add,
+            gear,
             action_buttons().dominant_color(fg),
         ))
         .style(
@@ -1204,10 +1233,15 @@ pub fn render(
         .enter(Motion::fade_in().combined(Motion::scale_in(0.96)))
         .exit(Motion::fade_out())
         .duration_ms(160.);
+    let settings = presence(state.settings, settings::panel(data, theme))
+        .enter(Motion::fade_in().combined(Motion::scale_in(0.96)))
+        .exit(Motion::fade_out())
+        .duration_ms(160.);
 
     container((
         column((top_bar(state, data, theme), stage)).style(fill()),
         menu,
+        settings,
     ))
     .style(
         Style::new()

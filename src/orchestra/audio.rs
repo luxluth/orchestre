@@ -154,6 +154,8 @@ pub enum GlobalPlayerCmd {
     SetShuffle(bool),
     /// Turns the 432 Hz retuning on or off, also for the playing track.
     SetTuning432(bool),
+    /// Turns the loudness leveling on or off, also for the playing track.
+    SetLevelLoudness(bool),
     /// Jumps to a track of the queue, skipping those before it.
     PlayQueued {
         queue_id: Uuid,
@@ -315,6 +317,7 @@ impl MusicPlayer {
             GlobalPlayerCmd::ClearQueue => {
                 self.clear_queue();
             }
+            GlobalPlayerCmd::SetLevelLoudness(enabled) => self.set_agc_enabled(enabled),
             GlobalPlayerCmd::SetTuning432(enabled) => {
                 self.tuning_432 = enabled;
                 if let Some(output) = self.output.as_ref() {

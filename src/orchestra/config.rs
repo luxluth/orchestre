@@ -5,6 +5,9 @@
 //! music_dir = /home/me/Music
 //! music_dir = /mnt/nas/Albums
 //! tuning_432 = true
+//! level_loudness = true
+//! accent_from_cover = true
+//! theme = system
 //! ```
 //!
 //! One `key = value` per line; `#` starts a comment. A key may repeat when
@@ -22,6 +25,42 @@ pub struct Config {
     /// Play everything retuned from A4 = 440 Hz to 432 Hz (slowed down by
     /// 432/440, about 1.8%).
     pub tuning_432: bool,
+    /// Automatic gain control: quiet and loud tracks are brought to a
+    /// similar level as they play.
+    pub level_loudness: bool,
+    /// The player and the visualizer take the playing cover's color; off,
+    /// they keep one color whatever plays.
+    pub accent_from_cover: bool,
+    pub theme: ThemeChoice,
+}
+
+/// Light or dark, or as the system says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemeChoice {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeChoice {
+    pub const ALL: [ThemeChoice; 3] = [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ThemeChoice::System => "System",
+            ThemeChoice::Light => "Light",
+            ThemeChoice::Dark => "Dark",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            ThemeChoice::System => "system",
+            ThemeChoice::Light => "light",
+            ThemeChoice::Dark => "dark",
+        }
+    }
 }
 
 impl Default for Config {
@@ -29,6 +68,9 @@ impl Default for Config {
         Self {
             music_dirs: Vec::new(),
             tuning_432: true,
+            level_loudness: true,
+            accent_from_cover: true,
+            theme: ThemeChoice::System,
         }
     }
 }
@@ -79,14 +121,28 @@ impl Config {
                 ("music_dir", dir) if !dir.is_empty() => {
                     config.add_music_dir(PathBuf::from(dir));
                 }
-                ("tuning_432", value) => match value {
-                    "true" => config.tuning_432 = true,
-                    "false" => config.tuning_432 = false,
-                    _ => log::warn!(
-                        "orchestre.conf:{}: tuning_432 must be `true` or `false`",
+                ("tuning_432", value) => {
+                    if let Some(on) = boolean(value, "tuning_432", n) {
+                        config.tuning_432 = on;
+                    }
+                }
+                ("level_loudness", value) => {
+                    if let Some(on) = boolean(value, "level_loudness", n) {
+                        config.level_loudness = on;
+                    }
+                }
+                ("theme", value) => match ThemeChoice::ALL.into_iter().find(|t| t.key() == value) {
+                    Some(theme) => config.theme = theme,
+                    None => log::warn!(
+                        "orchestre.conf:{}: theme must be `system`, `light` or `dark`",
                         n + 1
                     ),
                 },
+                ("accent_from_cover", value) => {
+                    if let Some(on) = boolean(value, "accent_from_cover", n) {
+                        config.accent_from_cover = on;
+                    }
+                }
                 (key, _) => log::warn!("orchestre.conf:{}: unknown key `{key}`", n + 1),
             }
         }
@@ -100,6 +156,12 @@ impl Config {
         }
         out.push_str("\n# Retune playback from 440 Hz to 432 Hz.\n");
         out.push_str(&format!("tuning_432 = {}\n", self.tuning_432));
+        out.push_str("\n# Bring quiet and loud tracks to a similar level.\n");
+        out.push_str(&format!("level_loudness = {}\n", self.level_loudness));
+        out.push_str("\n# Color the player and the visualizer after the playing cover.\n");
+        out.push_str(&format!("accent_from_cover = {}\n", self.accent_from_cover));
+        out.push_str("\n# `system`, `light` or `dark`.\n");
+        out.push_str(&format!("theme = {}\n", self.theme.key()));
         out
     }
 
@@ -110,6 +172,21 @@ impl Config {
         }
         self.music_dirs.push(dir);
         true
+    }
+}
+
+/// `true` or `false`; anything else is reported, and the default kept.
+fn boolean(value: &str, key: &str, line: usize) -> Option<bool> {
+    match value {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => {
+            log::warn!(
+                "orchestre.conf:{}: {key} must be `true` or `false`",
+                line + 1
+            );
+            None
+        }
     }
 }
 
@@ -136,9 +213,19 @@ mod tests {
     }
 
     #[test]
+    fn theme_follows_the_system_unless_set() {
+        assert_eq!(Config::default().theme, ThemeChoice::System);
+        assert_eq!(Config::parse("theme = dark\n").theme, ThemeChoice::Dark);
+        assert_eq!(Config::parse("theme = blue\n").theme, ThemeChoice::System);
+    }
+
+    #[test]
     fn round_trip() {
         let mut config = Config::default();
         config.tuning_432 = false;
+        config.accent_from_cover = false;
+        config.level_loudness = false;
+        config.theme = ThemeChoice::Light;
         config.add_music_dir("/music/a b".into());
         config.add_music_dir("/music/c=d".into());
         assert!(!config.add_music_dir("/music/a b".into()));

@@ -32,7 +32,12 @@ pub struct PlayerState {
     pub scrub: Option<Duration>,
     /// The pointer is over the mini player, which shows its buttons.
     pub mini_hover: bool,
+    /// Off, the player keeps [`FIXED_ACCENT`] whatever cover plays.
+    pub accent_fixed: bool,
 }
+
+/// The accent when it does not follow the cover, or the cover has no color.
+pub const FIXED_ACCENT: Color = mtk::rgba!(89, 140, 255, 255);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PlayerView {
@@ -120,11 +125,9 @@ pub fn now_playing(state: &PlayerState, orchestra: &Orchestra) -> Option<NowPlay
     let accent = cover
         .swatches
         .first()
-        .map_or(mtk::rgba!(89, 140, 255, 255), |s| s.to_color());
-    let bg = cover
-        .swatches
-        .first()
-        .map_or(clr!(0x181818FF), |s| under_white(s.to_color()));
+        .filter(|_| !state.accent_fixed)
+        .map_or(FIXED_ACCENT, |s| s.to_color());
+    let bg = under_white(accent);
     let fg = clr!(white);
 
     let codec = song
