@@ -12,6 +12,8 @@ pub mod layout;
 mod saved;
 pub mod settings;
 
+use std::collections::HashMap;
+
 use mtk::{
     AlignItems, BoxShadow, CursorIcon, Edges, Lens, ObjectFit, Overflow, PointerEvents,
     PositionStrategy, Size, Style, SvgData, TextStyle, TransitionProperty,
@@ -180,7 +182,9 @@ pub struct StageState {
     pub query: String,
     /// How tall each lyric line of this song is drawn, to scroll the one
     /// being sung into place.
-    lyric_heights: Option<(Id, Vec<f32>)>,
+    /// Each view of the lyrics measures its own lines: the Lyrics isle and
+    /// Now playing's lyrics wrap them at different widths.
+    lyric_heights: HashMap<IsleId, (Id, Vec<f32>)>,
     /// Lyrics moved by hand with the wheel: this song's, this far from
     /// where they follow the song.
     pub lyric_reading: Option<(Id, f32)>,
@@ -216,7 +220,7 @@ impl StageState {
             origin: (0., 0.),
             resizing: None,
             moving: None,
-            lyric_heights: None,
+            lyric_heights: HashMap::new(),
             lyric_reading: None,
             lyric_turn: 0,
             adding: false,
@@ -341,7 +345,7 @@ pub enum StageMsg {
         from: IsleId,
     },
     /// A lyric line of this song was laid out this tall.
-    LyricHeight(Id, usize, f32),
+    LyricHeight(IsleId, Id, usize, f32),
     /// The wheel over this song's lyrics: moves them by `delta`, keeping
     /// the move within `min..=max`.
     LyricsWheel {
@@ -612,11 +616,12 @@ impl StageState {
                     self.lyric_reading = None;
                 }
             }
-            StageMsg::LyricHeight(song, i, h) => {
-                let heights = match &mut self.lyric_heights {
-                    Some((id, heights)) if *id == song => heights,
-                    slot => &mut slot.insert((song, Vec::new())).1,
-                };
+            StageMsg::LyricHeight(isle, song, i, h) => {
+                let slot = self.lyric_heights.entry(isle).or_insert((song, Vec::new()));
+                if slot.0 != song {
+                    *slot = (song, Vec::new());
+                }
+                let heights = &mut slot.1;
                 if heights.len() <= i {
                     heights.resize(i + 1, 0.);
                 }

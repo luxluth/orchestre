@@ -17,10 +17,7 @@ use super::{
     common::{note, player, style_text},
 };
 use crate::{
-    orchestra::{
-        lyrics::{HELD_WORD_MIN, LyricLine, LyricWord},
-        track::Id,
-    },
+    orchestra::lyrics::{HELD_WORD_MIN, LyricLine, LyricWord},
     pages::{
         player::{FLIGHT, PlayerUiMsg},
         stage::{StageMsg, StageState},
@@ -151,12 +148,13 @@ pub(super) fn lines(room: Room, state: &StageState, data: &StageData) -> Body {
     }
 
     let song = lyrics.song;
+    let isle = room.id;
     let current = data.lyric_line;
     let pos = data.lyric_pos;
     let playing = data.player.is_playing();
     let heights = state
         .lyric_heights
-        .as_ref()
+        .get(&room.id)
         .filter(|(id, _)| *id == song)
         .map(|(_, h)| h.as_slice())
         .unwrap_or(&[]);
@@ -183,19 +181,21 @@ pub(super) fn lines(room: Room, state: &StageState, data: &StageData) -> Body {
         let past = current.is_some_and(|c| i < c);
         let active = current == Some(i);
         let next_up = current.map_or(i == 0, |c| i == c + 1);
-        let blur = if reading {
+        // Nothing to focus on while reading by hand, or before the first
+        // line is sung.
+        let blur = if reading || current.is_none() {
             0.
         } else {
             line_blur(distance, size)
         };
         let view = if line.interlude {
-            interlude_line(song, i, line, active, past, pos, playing, size, fg)
+            interlude_line(line, active, past, pos, playing, size, fg)
         } else if !line.words.is_empty() {
             word_line(
-                song, i, line, active, next_up, distance, past, reading, pos, playing, size, fg,
+                line, active, next_up, distance, past, reading, pos, playing, size, fg,
             )
         } else {
-            plain_synced_line(song, i, line, active, distance, past, reading, size, fg)
+            plain_synced_line(line, active, distance, past, reading, size, fg)
         };
         let view = container((view,))
             .style(
@@ -205,6 +205,7 @@ pub(super) fn lines(room: Room, state: &StageState, data: &StageData) -> Body {
                     .blur(blur)
                     .transition(TransitionProperty::Blur, 420., Curve::ease_out()),
             )
+            .on_resize(move |_, c| Some(StageMsg::LyricHeight(isle, song, i, c.h)))
             .boxed();
         keyed((song, i), view)
     }));
@@ -299,8 +300,6 @@ fn line_scale(distance: usize, past: bool) -> f32 {
 
 #[allow(clippy::too_many_arguments)]
 fn plain_synced_line(
-    song: Id,
-    i: usize,
     line: &LyricLine,
     active: bool,
     distance: usize,
@@ -332,7 +331,6 @@ fn plain_synced_line(
                     Curve::spring(WORD_LIFT),
                 ),
         )
-        .on_resize(move |_, c| Some(StageMsg::LyricHeight(song, i, c.h)))
         .on_event(EventKind::Click, move |_| {
             Some(player(PlayerUiMsg::Seek(at.as_secs_f32())))
         })
@@ -341,8 +339,6 @@ fn plain_synced_line(
 
 #[allow(clippy::too_many_arguments)]
 fn word_line(
-    song: Id,
-    i: usize,
     line: &LyricLine,
     active: bool,
     next_up: bool,
@@ -412,7 +408,6 @@ fn word_line(
 
     row(cluster_views)
         .style(style)
-        .on_resize(move |_, c| Some(StageMsg::LyricHeight(song, i, c.h)))
         .on_event(EventKind::Click, move |_| {
             Some(player(PlayerUiMsg::Seek(at.as_secs_f32())))
         })
@@ -486,8 +481,6 @@ fn word_segment(
 
 #[allow(clippy::too_many_arguments)]
 fn interlude_line(
-    song: Id,
-    i: usize,
     line: &LyricLine,
     active: bool,
     past: bool,
@@ -562,7 +555,6 @@ fn interlude_line(
                 .padding(Edges::symmetric(2., 8.))
                 .align_items(AlignItems::Center),
         )
-        .on_resize(move |_, c| Some(StageMsg::LyricHeight(song, i, c.h)))
         .on_event(EventKind::Click, move |_| {
             Some(player(PlayerUiMsg::Seek(at.as_secs_f32())))
         })
