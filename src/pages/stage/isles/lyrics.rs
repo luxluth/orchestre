@@ -225,7 +225,11 @@ pub(super) fn lines(room: Room, state: &StageState, data: &StageData) -> Body {
                 .width(Size::Fill)
                 .gap(LYRIC_GAP)
                 .translate(0., shift + moved.unwrap_or(0.))
-                .transition(TransitionProperty::Transform, motion_ms as f64, motion_curve),
+                .transition(
+                    TransitionProperty::Transform,
+                    motion_ms as f64,
+                    motion_curve,
+                ),
         ),
         fade(room, true),
         fade(room, false),
