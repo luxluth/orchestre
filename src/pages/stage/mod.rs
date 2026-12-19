@@ -189,6 +189,13 @@ impl Default for StageState {
     /// The stage as it was left, or the first one.
     fn default() -> Self {
         let (layout, isles) = saved::load().unwrap_or_else(first_stage);
+        StageState::with(layout, isles)
+    }
+}
+
+impl StageState {
+    /// A stage holding these isles, laid out so.
+    fn with(layout: Layout, isles: Vec<Isle>) -> Self {
         StageState {
             next_id: isles.iter().map(|i| i.id.0).max().unwrap_or(0) + 1,
             saved: saved::serialize(&layout, &isles),
@@ -209,6 +216,13 @@ impl Default for StageState {
 }
 
 impl StageState {
+    /// `id` is the only isle on the stage. A floating isle is off the
+    /// stage, so it can always be closed.
+    pub fn is_last(&self, id: IsleId) -> bool {
+        self.floating != Some(id)
+            && matches!(self.layout.cols.as_slice(), [col] if col.slots.len() == 1)
+    }
+
     /// Writes the stage to `layout.conf` when its arrangement changed. Not
     /// in the middle of a drag: once, when it ends.
     pub fn persist(&mut self) {
@@ -809,7 +823,8 @@ fn isle_view(
             fg,
             StageMsg::ToggleExpand(isle.id),
         ),
-        icon_button(icons::X, fg, StageMsg::Close(isle.id)),
+        // The last isle on the stage stays: there would be nothing left.
+        (!state.is_last(isle.id)).then(|| icon_button(icons::X, fg, StageMsg::Close(isle.id))),
     ))
     .style(
         Style::new()
@@ -1200,4 +1215,25 @@ pub fn render(
             .height(Size::percent(1.))
             .bg_color(theme.stage()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_isle_cannot_be_closed() {
+        let (layout, isles) = first_stage();
+        let mut stage = StageState::with(layout, isles);
+        let ids: Vec<IsleId> = stage.isles.iter().map(|i| i.id).collect();
+        let (last, others) = ids.split_last().unwrap();
+        for &id in others {
+            assert!(!stage.is_last(id));
+            stage.update(StageMsg::Close(id));
+        }
+        assert!(stage.is_last(*last));
+        // Asked anyway, it stays.
+        stage.update(StageMsg::Close(*last));
+        assert_eq!(stage.isles.len(), 1);
+    }
 }
