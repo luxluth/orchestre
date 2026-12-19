@@ -12,7 +12,10 @@ pub mod layout;
 mod saved;
 pub mod settings;
 
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
 
 use mtk::{
     AlignItems, BoxShadow, CursorIcon, Edges, Lens, ObjectFit, Overflow, PointerEvents,
@@ -188,9 +191,16 @@ pub struct StageState {
     /// Lyrics moved by hand with the wheel: this song's, this far from
     /// where they follow the song.
     pub lyric_reading: Option<(Id, f32)>,
-    /// Counts the wheel's turns over the lyrics; the timer that brings
-    /// them back only acts for the last.
-    pub lyric_turn: u64,
+    /// When the wheel last moved the lyrics: they follow the song again a
+    /// while after.
+    pub lyric_turned_at: Option<Instant>,
+    /// How the lyrics move to where they are placed next.
+    pub lyric_motion: LyricMotion,
+    /// The touchpad's latest moves, for the glide once the fingers lift.
+    lyric_strokes: Vec<(Instant, f32)>,
+    /// Isles whose lines were just measured: they place them at once, the
+    /// spring being for the sung line moving on.
+    lyric_snap: HashSet<IsleId>,
     /// Whether isles spring to their new rectangle. Off for the window's own
     /// resizing, which they follow at once.
     animate: bool,
@@ -222,7 +232,10 @@ impl StageState {
             moving: None,
             lyric_heights: HashMap::new(),
             lyric_reading: None,
-            lyric_turn: 0,
+            lyric_turned_at: None,
+            lyric_motion: LyricMotion::Spring,
+            lyric_strokes: Vec::new(),
+            lyric_snap: HashSet::new(),
             adding: false,
             settings: false,
             query: String::new(),
@@ -351,17 +364,52 @@ pub enum StageMsg {
     LyricsWheel {
         song: Id,
         delta: f32,
+        touchpad: bool,
+        /// The touchpad's fingers lifted.
+        lifted: bool,
         min: f32,
         max: f32,
     },
-    /// The lyrics follow the song again, if no wheel turn came after this one.
-    LyricsFollow(u64),
+    /// The lyrics follow the song again.
+    LyricsFollow,
     /// Escape: puts back an isle being moved, else closes the add menu,
     /// else folds the grown isle back.
     Dismiss,
 }
 
+/// How lyrics move to their next place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LyricMotion {
+    /// Following the song: a spring to the line being sung.
+    Spring,
+    /// Under the fingers on a touchpad: no delay.
+    Direct,
+    /// A wheel's notch, or the touchpad's momentum: easing out over this
+    /// many milliseconds.
+    Glide(f32),
+}
+
+/// A notch's push, in px/s per px of delta, and how fast pushes die away,
+/// as in mtk's scroll views.
+const WHEEL_PUSH: f32 = 45.;
+const FRICTION: f32 = 4.8;
+/// How long a glide eases out: about when the push has died away.
+const GLIDE_MS: f32 = 620.;
+/// The touchpad moves its speed is taken from, before the fingers lift.
+const STROKE_WINDOW: Duration = Duration::from_millis(100);
+
 impl StageState {
+    /// The sung line moved on: lyrics spring to it, wherever their lines
+    /// were measured.
+    pub fn lyric_line_moved(&mut self) {
+        self.lyric_snap.clear();
+    }
+
+    /// Whether this isle's lyrics take their next place at once.
+    pub fn lyric_snaps(&self, isle: IsleId) -> bool {
+        self.lyric_snap.contains(&isle)
+    }
+
     fn cell_size(&self) -> (f32, f32) {
         let (w, h) = self.size.unwrap_or((COLS as f32, ROWS as f32));
         (
@@ -601,6 +649,8 @@ impl StageState {
             StageMsg::LyricsWheel {
                 song,
                 delta,
+                touchpad,
+                lifted,
                 min,
                 max,
             } => {
@@ -608,13 +658,33 @@ impl StageState {
                     Some((id, moved)) if id == song => moved,
                     _ => 0.,
                 };
-                self.lyric_reading = Some((song, (moved + delta).clamp(min, max.max(min))));
-                self.lyric_turn += 1;
+                let now = Instant::now();
+                // As mtk's scroll views move: a touchpad follows the fingers,
+                // then glides on at their speed; a wheel's notch pushes, the
+                // push dying away (see `KineticTracker`, friction 4.8).
+                let (by, motion) = if !touchpad {
+                    (delta * WHEEL_PUSH / FRICTION, LyricMotion::Glide(GLIDE_MS))
+                } else if lifted {
+                    self.lyric_strokes
+                        .retain(|(at, _)| now.duration_since(*at) < STROKE_WINDOW);
+                    let speed = self.lyric_strokes.iter().map(|(_, d)| d).sum::<f32>()
+                        / STROKE_WINDOW.as_secs_f32();
+                    self.lyric_strokes.clear();
+                    (speed / FRICTION, LyricMotion::Glide(GLIDE_MS))
+                } else {
+                    self.lyric_strokes.push((now, delta));
+                    self.lyric_strokes
+                        .retain(|(at, _)| now.duration_since(*at) < STROKE_WINDOW);
+                    (delta, LyricMotion::Direct)
+                };
+                self.lyric_reading = Some((song, (moved + by).clamp(min, max.max(min))));
+                self.lyric_motion = motion;
+                self.lyric_turned_at = Some(now);
             }
-            StageMsg::LyricsFollow(turn) => {
-                if turn == self.lyric_turn {
-                    self.lyric_reading = None;
-                }
+            StageMsg::LyricsFollow => {
+                self.lyric_reading = None;
+                self.lyric_motion = LyricMotion::Spring;
+                self.lyric_snap.clear();
             }
             StageMsg::LyricHeight(isle, song, i, h) => {
                 let slot = self.lyric_heights.entry(isle).or_insert((song, Vec::new()));
@@ -622,6 +692,7 @@ impl StageState {
                     *slot = (song, Vec::new());
                 }
                 let heights = &mut slot.1;
+                self.lyric_snap.insert(isle);
                 if heights.len() <= i {
                     heights.resize(i + 1, 0.);
                 }

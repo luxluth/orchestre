@@ -20,7 +20,7 @@ use crate::{
     orchestra::lyrics::{HELD_WORD_MIN, LyricLine, LyricWord},
     pages::{
         player::{FLIGHT, PlayerUiMsg},
-        stage::{StageMsg, StageState},
+        stage::{LyricMotion, StageMsg, StageState},
     },
 };
 
@@ -175,6 +175,15 @@ pub(super) fn lines(room: Room, state: &StageState, data: &StageData) -> Body {
         .filter(|(id, _)| *id == song)
         .map(|(_, moved)| moved);
     let reading = moved.is_some();
+    // Read by hand, as the wheel or the fingers move them; following the
+    // song, a spring to the sung line, unless the lines were just measured
+    // (on showing, or rewrapped): then at once.
+    let (motion_ms, motion_curve) = match (reading, state.lyric_motion) {
+        (true, LyricMotion::Direct) => (0., Curve::linear()),
+        (true, LyricMotion::Glide(ms)) => (ms, Curve::ease_out()),
+        _ if state.lyric_snaps(isle) => (0., Curve::linear()),
+        _ => (700., Curve::spring(FLIGHT)),
+    };
 
     let lines = keyed_sequence(lyrics.lines.iter().enumerate().map(|(i, line)| {
         let distance = current.map_or(i + 1, |c| i.abs_diff(c));
@@ -216,15 +225,7 @@ pub(super) fn lines(room: Room, state: &StageState, data: &StageData) -> Body {
                 .width(Size::Fill)
                 .gap(LYRIC_GAP)
                 .translate(0., shift + moved.unwrap_or(0.))
-                .transition(
-                    TransitionProperty::Transform,
-                    if reading { 140. } else { 700. },
-                    if reading {
-                        Curve::ease_out()
-                    } else {
-                        Curve::spring(FLIGHT)
-                    },
-                ),
+                .transition(TransitionProperty::Transform, motion_ms as f64, motion_curve),
         ),
         fade(room, true),
         fade(room, false),
@@ -240,6 +241,8 @@ pub(super) fn lines(room: Room, state: &StageState, data: &StageData) -> Body {
         Some(StageMsg::LyricsWheel {
             song,
             delta: wheel.delta_y,
+            touchpad: wheel.is_touchpad,
+            lifted: wheel.phase == mtk::winit::event::TouchPhase::Ended,
             min,
             max,
         })

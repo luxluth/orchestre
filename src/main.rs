@@ -51,6 +51,9 @@ pub enum AppMsg {
     Escape,
     /// The system's light or dark preference, at start and on change.
     SystemTheme(Theme),
+    /// Time for lyrics read by hand to follow the song again, unless the
+    /// wheel turned since.
+    LyricsReturn,
 }
 
 impl From<OrchestraMsg> for AppMsg {
@@ -110,6 +113,8 @@ pub struct Supervisor {
     pub scanning: Option<String>,
     /// Plays and likes, saved in the data directory.
     pub listening: Listening,
+    /// A timer is on its way to bring lyrics read by hand back.
+    pub lyrics_return_pending: bool,
     /// How much of the current track was heard, toward a play.
     pub heard: Option<Heard>,
 }
@@ -228,6 +233,11 @@ fn list_library(state: &mut Supervisor) {
     state.albums = Arc::new(albums.iter().map(|a| a.id).collect());
 }
 
+/// `msg`, once `wait` has passed.
+fn after(wait: Duration, msg: AppMsg) -> Command<AppMsg> {
+    Command::perform_async(async move { std::thread::sleep(wait) }, move |()| msg)
+}
+
 /// How long lyrics moved by hand stay where they were left.
 const READ_FOR: Duration = Duration::from_secs(3);
 
@@ -270,11 +280,25 @@ fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
     }
     if let AppMsg::Stage(wheel @ StageMsg::LyricsWheel { .. }) = msg {
         state.stage.update(wheel);
-        let turn = state.stage.lyric_turn;
-        return Some(Command::perform_async(
-            async move { std::thread::sleep(READ_FOR) },
-            move |()| AppMsg::Stage(StageMsg::LyricsFollow(turn)),
-        ));
+        // One timer at a time: it waits again for as long as the wheel kept
+        // turning.
+        if state.lyrics_return_pending {
+            return None;
+        }
+        state.lyrics_return_pending = true;
+        return Some(after(READ_FOR, AppMsg::LyricsReturn));
+    }
+    if let AppMsg::LyricsReturn = msg {
+        let since = state
+            .stage
+            .lyric_turned_at
+            .map_or(READ_FOR, |at| at.elapsed());
+        if state.stage.lyric_reading.is_some() && since < READ_FOR {
+            return Some(after(READ_FOR - since, AppMsg::LyricsReturn));
+        }
+        state.lyrics_return_pending = false;
+        state.stage.update(StageMsg::LyricsFollow);
+        return None;
     }
     if let AppMsg::PlayerUi(PlayerUiMsg::Seek(_)) = msg {
         // A seek, from a lyric line or the timeline, goes back to following.
@@ -336,6 +360,7 @@ fn sync_lyrics(state: &mut Supervisor, replan: bool) -> Option<Command<AppMsg>> 
     let line = lyrics.line_at(now);
     if line != state.lyric_line {
         state.lyric_line = line;
+        state.stage.lyric_line_moved();
         replan = true;
     }
     if !replan || !state.player.is_playing() {
@@ -448,7 +473,7 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
             state.system_theme = theme;
             state.theme = theme_in_effect(&state.config, theme);
         }
-        AppMsg::Escape | AppMsg::LyricsTick(_) => {}
+        AppMsg::Escape | AppMsg::LyricsTick(_) | AppMsg::LyricsReturn => {}
         AppMsg::Stage(msg) => {
             state.stage.update(msg);
             state.stage.persist();
@@ -612,6 +637,7 @@ fn main() {
         config: config.clone(),
         scanning: None,
         listening: Listening::load(),
+        lyrics_return_pending: false,
         heard: None,
     };
 
