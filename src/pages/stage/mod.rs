@@ -828,12 +828,14 @@ fn isle_view(
         expanded,
         id: isle.id,
     };
+    // Not clipped: the isle's own clip bounds it, and a body flush with its
+    // edge (the cover) keeps its shadow over the isle's padding. Lists
+    // scroll and clip themselves.
     let body = container((isles::body(isle.kind, isle.by, room, state, data),)).style(
         Style::new()
             .width(Size::Fill)
             .height(Size::Fill)
-            .padding(Edges::all(0.).right(BODY_RIGHT))
-            .overflow(Overflow::Hidden),
+            .padding(Edges::all(0.).right(BODY_RIGHT)),
     );
 
     // Fades in once, when the isle comes on the stage. A keyframe's style
