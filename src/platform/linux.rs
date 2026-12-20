@@ -15,7 +15,7 @@ use crate::orchestra::Orchestra;
 use crate::orchestra::audio::LoopMode;
 use crate::orchestra::track::Id;
 
-use super::{ColorScheme, Platform, PlatformCommand, PlatformMessage};
+use super::{ColorScheme, HeaderLayout, Platform, PlatformCommand, PlatformMessage};
 
 #[proxy(
     interface = "org.freedesktop.portal.Settings",
@@ -34,6 +34,14 @@ fn parse_color_scheme(val: OwnedVariant) -> Option<ColorScheme> {
         1 => Some(ColorScheme::Dark),
         2 => Some(ColorScheme::Light),
         _ => Some(ColorScheme::NoPreference),
+    }
+}
+
+fn parse_button_layout(val: OwnedVariant) -> Option<HeaderLayout> {
+    if let Ok(s) = String::try_from(val) {
+        Some(HeaderLayout::from_portal_layout(&s))
+    } else {
+        None
     }
 }
 
@@ -467,7 +475,7 @@ where
         .await?;
 
     let settings = SettingsProxy::new(&conn).await?;
-    let mut theme_changes = settings.receive_setting_changed().await?;
+    let mut settings_changes = settings.receive_setting_changed().await?;
 
     if let Ok(val) = settings
         .read_one("org.freedesktop.appearance", "color-scheme")
@@ -475,6 +483,14 @@ where
         && let Some(scheme) = parse_color_scheme(val)
     {
         send(PlatformMessage::ColorSchemeChanged(scheme));
+    }
+
+    if let Ok(val) = settings
+        .read_one("org.gnome.desktop.wm.preferences", "button-layout")
+        .await
+        && let Some(layout) = parse_button_layout(val)
+    {
+        send(PlatformMessage::ButtonLayoutChanged(layout));
     }
 
     let player_iface = conn
@@ -555,13 +571,22 @@ where
                     // }
                 }
             }
-            Some(signal) = theme_changes.next() => {
-                if let Ok(args) = signal.args()
-                    && args.namespace == "org.freedesktop.appearance"
-                        && args.key == "color-scheme"
-                        && let Some(scheme) = parse_color_scheme(args.value) {
-                            send(PlatformMessage::ColorSchemeChanged(scheme));
+            Some(signal) = settings_changes.next() => {
+                if let Ok(args) = signal.args() {
+                    match (args.namespace, args.key) {
+                        ("org.freedesktop.appearance", "color-scheme") => {
+                            if let Some(scheme) = parse_color_scheme(args.value) {
+                                send(PlatformMessage::ColorSchemeChanged(scheme));
+                            }
                         }
+                        ("org.gnome.desktop.wm.preferences", "button-layout") => {
+                            if let Some(layout) = parse_button_layout(args.value) {
+                                send(PlatformMessage::ButtonLayoutChanged(layout));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
     }

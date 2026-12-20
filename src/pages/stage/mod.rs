@@ -43,6 +43,7 @@ use crate::{
         BANNER, BAR_HEIGHT, Theme,
         player::{FLIGHT, PlayerUiMsg},
     },
+    platform::HeaderLayout,
 };
 
 /// Room between the stage's edge and the isles, on top of half a gap.
@@ -206,6 +207,8 @@ pub struct StageState {
     animate: bool,
     /// `layout.conf` as last written, to write it only when it changes.
     saved: String,
+    /// Layout wanted be the desktop environment
+    pub os_header_layout: HeaderLayout,
 }
 
 impl Default for StageState {
@@ -240,6 +243,7 @@ impl StageState {
             settings: false,
             query: String::new(),
             animate: true,
+            os_header_layout: HeaderLayout::default(),
         }
     }
 }
@@ -1241,6 +1245,10 @@ fn top_bar(
 
     os_draggable(
         row((
+            // LEFT ACTIONS BUTTONS
+            action_buttons()
+                .buttons(&state.os_header_layout.left_buttons())
+                .dominant_color(fg),
             svg(SvgData::from_str(BANNER).unwrap())
                 .color(fg)
                 .fit(ObjectFit::Contain)
@@ -1265,7 +1273,10 @@ fn top_bar(
             isles::volume(data.player, fg),
             add,
             gear,
-            action_buttons().dominant_color(fg),
+            // RIGHT ACTIONS BUTTONS
+            action_buttons()
+                .buttons(&state.os_header_layout.right_buttons())
+                .dominant_color(fg),
         ))
         .style(
             Style::new()

@@ -579,6 +579,9 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                     state.system_theme = theme;
                     state.theme = theme_in_effect(&state.config, theme);
                 }
+                PlatformMessage::ButtonLayoutChanged(hl) => {
+                    state.stage.os_header_layout = hl;
+                }
             }
         }
     }
