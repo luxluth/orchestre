@@ -7,6 +7,7 @@ mod fonts;
 mod icons;
 mod orchestra;
 mod pages;
+mod platform;
 mod widgets;
 
 use mtk::{
@@ -36,6 +37,7 @@ use crate::{
         player::{PlayerState, PlayerUiMsg},
         stage::{IsleKind, StageMsg, StageState, isles::StageData, settings::SettingsMsg},
     },
+    platform::{Platform, PlatformCommand, PlatformMessage, init_platform},
 };
 
 #[derive(Clone)]
@@ -54,11 +56,19 @@ pub enum AppMsg {
     /// Time for lyrics read by hand to follow the song again, unless the
     /// wheel turned since.
     LyricsReturn,
+    /// Platform/OS messages
+    Platform(PlatformMessage),
 }
 
 impl From<OrchestraMsg> for AppMsg {
     fn from(msg: OrchestraMsg) -> Self {
         AppMsg::Orchestra(msg)
+    }
+}
+
+impl From<PlatformMessage> for AppMsg {
+    fn from(msg: PlatformMessage) -> Self {
+        AppMsg::Platform(msg)
     }
 }
 
@@ -77,6 +87,7 @@ enum Page {
 #[derive(Lens)]
 pub struct Supervisor {
     current_page: Page,
+    pub platform_sx: Sender<platform::PlatformCommand>,
     pub mu_sx: Sender<MuCommand>,
     pub mp_sx: Sender<GlobalPlayerCmd>,
     pub progress: Duration,
@@ -384,8 +395,13 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 let _ = state
                     .mp_sx
                     .send(GlobalPlayerCmd::SetOrchestra(orch.clone()));
+                let _ = state
+                    .platform_sx
+                    .send(PlatformCommand::LibraryUpdate(orch.clone()));
+
                 state.landing.log = None;
                 state.landing.is_indexing = true;
+
                 state.orchestra = Some(orch.clone());
                 state.scanning = None;
                 list_library(state);
@@ -457,11 +473,16 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
         },
         AppMsg::Player(player_msg) => match player_msg {
             PlayerMsg::Tick(duration) => {
+                let _ = state.platform_sx.send(PlatformCommand::Tick(duration));
                 state.progress = duration;
                 state.player.elapsed = duration;
                 hear(state);
             }
             PlayerMsg::State(snapshot) => {
+                let _ = state
+                    .platform_sx
+                    .send(PlatformCommand::State(snapshot.clone()));
+
                 state.progress = snapshot.elapsed;
                 state.player.elapsed = snapshot.elapsed;
                 state.player.snapshot = Some(snapshot);
@@ -522,6 +543,41 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                         snapshot.loop_mode = snapshot.loop_mode.cycle();
                         send(GlobalPlayerCmd::SetLoopMode(snapshot.loop_mode));
                     }
+                }
+            }
+        }
+        AppMsg::Platform(platform_message) => {
+            let send = |cmd| {
+                let _ = state.mp_sx.send(cmd);
+            };
+
+            match platform_message {
+                PlatformMessage::Play => send(GlobalPlayerCmd::Play),
+                PlatformMessage::Pause => send(GlobalPlayerCmd::Pause),
+                PlatformMessage::PlayPause => send(GlobalPlayerCmd::TogglePlayPause),
+                PlatformMessage::Next => send(GlobalPlayerCmd::Next),
+                PlatformMessage::Previous => send(GlobalPlayerCmd::Previous),
+                PlatformMessage::Seek(position) => send(GlobalPlayerCmd::Seek(position)),
+                PlatformMessage::SetVolume(volume) => {
+                    send(GlobalPlayerCmd::SetVolume(volume));
+                    if let Some(snapshot) = state.player.snapshot.as_mut() {
+                        snapshot.volume = volume;
+                    }
+                }
+                PlatformMessage::Shuffle(shuffle_enabled) => {
+                    send(GlobalPlayerCmd::SetShuffle(shuffle_enabled))
+                }
+                PlatformMessage::SetLoopMode(mode) => send(GlobalPlayerCmd::SetLoopMode(mode)),
+                PlatformMessage::ColorSchemeChanged(color_scheme) => {
+                    let theme = match color_scheme {
+                        platform::ColorScheme::Dark => Theme::Dark,
+                        platform::ColorScheme::Light | platform::ColorScheme::NoPreference => {
+                            Theme::Light
+                        }
+                    };
+
+                    state.system_theme = theme;
+                    state.theme = theme_in_effect(&state.config, theme);
                 }
             }
         }
@@ -607,13 +663,16 @@ fn main() {
     let (width, height) = (1200, 780);
 
     let mu = Mu::new();
+    let platform = init_platform();
     let (music_player, mp_sx) = MusicPlayer::new();
     let mu_sx = mu.sender();
+    let platform_sx = platform.sender();
 
     let config = Config::load();
     let orchestra_mgr = Supervisor {
         mu_sx,
         mp_sx,
+        platform_sx,
         progress: Duration::from_secs(0),
         progress_raw: Arc::new(AtomicU64::new(0)),
         current_page: Page::Landing,
@@ -654,6 +713,7 @@ fn main() {
     window = fonts::Font::InterVariable.load(window);
     window = fonts::Font::NotoSansCJK.load(window);
 
+    platform.spawn(window.handle());
     mu.spawn(window.handle());
     music_player.spawn(window.handle(), progress_ref);
 
