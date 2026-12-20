@@ -32,6 +32,8 @@ pub enum PlatformMessage {
     Shuffle(bool),
     SetLoopMode(LoopMode),
     ButtonLayoutChanged(HeaderLayout),
+    OutputDeviceChanged(AudioOutput),
+    OutputDisconnected,
 }
 
 #[derive(Debug)]
@@ -171,6 +173,23 @@ impl HeaderLayout {
             right: parse_side(right_str),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutputKind {
+    Speaker,
+    Headphones,
+    Headset,
+    Bluetooth,
+    Hdmi,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioOutput {
+    pub name: String,
+    pub description: String,
+    pub kind: OutputKind,
 }
 
 #[allow(dead_code)]

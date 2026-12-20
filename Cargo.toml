@@ -117,6 +117,8 @@ rand = "0.10.5"
 futures-util = "0.3.34"
 zbus = { version = "6.7.0", features = ["tokio"] }
 tokio = { version = "1.54.2", features = ["rt", "sync", "macros"] }
+pipewire = "0.10.1"
+cpal = { version = "0.18", features = ["pipewire"] }
 
 [features]
 default = []

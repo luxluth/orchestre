@@ -37,7 +37,7 @@ use crate::{
         player::{PlayerState, PlayerUiMsg},
         stage::{IsleKind, StageMsg, StageState, isles::StageData, settings::SettingsMsg},
     },
-    platform::{Platform, PlatformCommand, PlatformMessage, init_platform},
+    platform::{AudioOutput, Platform, PlatformCommand, PlatformMessage, init_platform},
 };
 
 #[derive(Clone)]
@@ -128,6 +128,8 @@ pub struct Supervisor {
     pub lyrics_return_pending: bool,
     /// How much of the current track was heard, toward a play.
     pub heard: Option<Heard>,
+    /// Platform specific audio output device
+    pub output_device: Option<AudioOutput>,
 }
 
 /// Takes the player's latest position toward a play of the current track,
@@ -582,6 +584,12 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 PlatformMessage::ButtonLayoutChanged(hl) => {
                     state.stage.os_header_layout = hl;
                 }
+                PlatformMessage::OutputDeviceChanged(device) => {
+                    state.output_device = Some(device);
+                }
+                PlatformMessage::OutputDisconnected => {
+                    let _ = state.mp_sx.send(GlobalPlayerCmd::Pause);
+                }
             }
         }
     }
@@ -701,6 +709,7 @@ fn main() {
         listening: Listening::load(),
         lyrics_return_pending: false,
         heard: None,
+        output_device: None,
     };
 
     let progress_ref = orchestra_mgr.progress_raw.clone();
