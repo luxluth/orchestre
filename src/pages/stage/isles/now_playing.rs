@@ -89,7 +89,7 @@ pub(super) fn body(room: Room, stage: &StageState, data: &StageData) -> Body {
     // Grown, with no lyrics beside it: the cover large in the middle, the
     // track under it.
     if expanded {
-        let side = (h - info_h - 28.).min(w * 0.6).min(560.).max(0.);
+        let side = (h - info_h - 28.).min(w * 0.6).clamp(0., 560.);
         return container((column((
             cover(&np, side),
             column((

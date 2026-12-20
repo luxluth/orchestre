@@ -102,7 +102,7 @@ pub fn build_collection(
     let metas = par_map(&files, |path| {
         let meta = read_track_meta(path);
         let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-        if n % PROGRESS_EVERY == 0 || n == files.len() {
+        if n.is_multiple_of(PROGRESS_EVERY) || n == files.len() {
             on_progress(path);
         }
         meta
@@ -547,12 +547,12 @@ impl Builder {
         let id = album_id(name, &album_artist_name);
         let artist = self.artist(&album_artist_name);
 
-        if !self.collection.albums.contains_key(&id) {
+        self.collection.albums.entry(id).or_insert_with(|| {
             let mut album = Album::new(id);
             album.name = name.to_string();
             album.artist = Some(artist);
-            self.collection.albums.insert(id, album);
-        }
+            album
+        });
 
         let album = self.collection.albums.get_mut(&id).unwrap();
         if better_spelling(&album.name, name) {
@@ -682,11 +682,10 @@ fn prune_cover_store(collection: &MusicCollection) {
             .file_name()
             .to_string_lossy()
             .starts_with("__unresolved");
-        if !is_default && path.is_file() && !keep.contains(&path) {
-            if let Err(e) = fs::remove_file(&path) {
+        if !is_default && path.is_file() && !keep.contains(&path)
+            && let Err(e) = fs::remove_file(&path) {
                 log::warn!("cannot remove stale cover {}: {e}", path.display());
             }
-        }
     }
 }
 

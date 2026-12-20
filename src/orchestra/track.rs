@@ -40,7 +40,7 @@ impl Id {
 
     pub fn digest(&self) -> Option<md5::Digest> {
         match self {
-            Id::Digest(Digest(data)) => Some(md5::Digest(data.clone())),
+            Id::Digest(Digest(data)) => Some(md5::Digest(*data)),
             _ => None,
         }
     }
@@ -100,14 +100,14 @@ pub struct Timestamp {
 
 impl Timestamp {
     pub fn from_lofty(time: lofty::tag::items::Timestamp) -> Self {
-        return Self {
+        Self {
             year: time.year,
             month: time.month,
             day: time.day,
             hour: time.hour,
             minute: time.minute,
             second: time.second,
-        };
+        }
     }
 }
 
@@ -211,8 +211,8 @@ impl Cover {
     }
     pub fn get_path(&self) -> PathBuf {
         match self.id {
-            Id::Unresolved => Utils::covers_dir().join(&format!("__unresolved{}", self.ext)),
-            _ => Utils::covers_dir().join(&format!("{:x}{}", self.id.digest().unwrap(), self.ext)),
+            Id::Unresolved => Utils::covers_dir().join(format!("__unresolved{}", self.ext)),
+            _ => Utils::covers_dir().join(format!("{:x}{}", self.id.digest().unwrap(), self.ext)),
         }
     }
 }

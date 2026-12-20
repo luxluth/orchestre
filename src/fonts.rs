@@ -33,9 +33,9 @@ impl Font {
 }
 
 impl Font {
-    pub fn load<S: 'static, V: 'static>(&self, window: Window<S, V>) -> Window<S, V>
+    pub fn load<S: 'static, V>(&self, window: Window<S, V>) -> Window<S, V>
     where
-        V: View<S>,
+        V: View<S> + 'static,
         V::Message: 'static + Send,
     {
         match self {

@@ -15,7 +15,7 @@ pub struct Swatch {
 }
 
 impl Swatch {
-    pub fn to_color(&self) -> Color {
+    pub fn to_color(self) -> Color {
         rgb!(self.r, self.g, self.b)
     }
 }

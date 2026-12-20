@@ -147,14 +147,13 @@ impl Orchestra {
         let mut cover = Cover::new(Id::Unresolved, &lofty::picture::MimeType::Png);
         let cover_path = cover.get_path();
 
-        if !cover_path.exists() {
-            if let Err(e) = fs::write(&cover_path, IMAGE_FRAME_39) {
+        if !cover_path.exists()
+            && let Err(e) = fs::write(&cover_path, IMAGE_FRAME_39) {
                 log::error!(
                     "cannot write default cover to {}: {e}",
                     cover_path.display()
                 );
             }
-        }
 
         cover.swatches = kmeans::extract_album_palette(&cover_path, 5).unwrap_or_default();
         self.default_cover = cover;

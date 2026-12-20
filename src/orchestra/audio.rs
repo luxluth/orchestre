@@ -562,7 +562,7 @@ impl MusicPlayer {
             let is_normal_playing = self
                 .playing_song
                 .as_ref()
-                .map_or(false, |ps| ps.qorigin == QueueKind::Normal);
+                .is_some_and(|ps| ps.qorigin == QueueKind::Normal);
 
             if is_normal_playing && self.cursor < self.order.len() {
                 let current_actual_idx = self.order[self.cursor];
@@ -610,8 +610,8 @@ impl MusicPlayer {
     /// What comes after the current track. `auto` is true when the current
     /// track ended by itself: only then does "loop track" repeat it.
     fn peek_next(&self, auto: bool) -> Option<Next> {
-        if auto && self.loop_mode == LoopMode::Track {
-            if let Some(ps) = self.playing_song.as_ref() {
+        if auto && self.loop_mode == LoopMode::Track
+            && let Some(ps) = self.playing_song.as_ref() {
                 return Some(Next {
                     item: QueueItem {
                         queue_id: ps.queue_id,
@@ -621,7 +621,6 @@ impl MusicPlayer {
                     step: Step::Repeat,
                 });
             }
-        }
 
         if let Some(&item) = self.override_queue.first() {
             return Some(Next {
@@ -835,8 +834,8 @@ impl MusicPlayer {
             return;
         }
 
-        if let Some(ps) = self.playing_song.as_ref() {
-            if ps.qorigin == QueueKind::Override {
+        if let Some(ps) = self.playing_song.as_ref()
+            && ps.qorigin == QueueKind::Override {
                 if self.cursor < self.order.len() {
                     let item = self.playback_queue[self.order[self.cursor]];
                     let next = Next {
@@ -849,7 +848,6 @@ impl MusicPlayer {
                 }
                 return;
             }
-        }
 
         let Some(prev_item) = self.history.pop() else {
             self.seek(Duration::ZERO);
@@ -945,14 +943,13 @@ impl MusicPlayer {
                     return false;
                 };
 
-                if let Some(ps) = self.playing_song.as_ref() {
-                    if ps.qorigin == QueueKind::Normal && target_pos > self.cursor {
+                if let Some(ps) = self.playing_song.as_ref()
+                    && ps.qorigin == QueueKind::Normal && target_pos > self.cursor {
                         for pos in self.cursor..target_pos {
                             let idx = self.order[pos];
                             self.history.push(self.playback_queue[idx]);
                         }
                     }
-                }
 
                 let next = Next {
                     item: self.playback_queue[self.order[target_pos]],

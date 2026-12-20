@@ -103,7 +103,7 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
         let id = *id;
         keyed(
             id,
-            text(&name(&id))
+            text(name(&id))
                 .style(
                     Style::new()
                         .set_text_style(style_text(size, weight, fg.with_alpha(alpha)))

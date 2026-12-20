@@ -97,7 +97,7 @@ fn folder_row(
         .unwrap_or_default();
 
     row((
-        text(&format!("{}", index + 1)).style(
+        text(format!("{}", index + 1)).style(
             Style::new().width(Size::px(28.)).set_text_style(
                 TextStyle::new()
                     .font_size(14.)
@@ -307,20 +307,18 @@ pub fn render(
                     .height(Size::px(10.)),
             ),
         ),
-        state.error.as_ref().and_then(|e| {
-            Some(
-                text(e).style(
-                    Style::new().set_text_style(
-                        TextStyle::new()
-                            .family(InterVariable.name())
-                            .color(theme.error())
-                            .weight(FontWeight::BOLD),
-                    ),
+        state.error.as_ref().map(|e| {
+            text(e).style(
+                Style::new().set_text_style(
+                    TextStyle::new()
+                        .family(InterVariable.name())
+                        .color(theme.error())
+                        .weight(FontWeight::BOLD),
                 ),
             )
         }),
-        text(if state.log.is_some() {
-            state.log.as_ref().unwrap()
+        text(if let Some(state_log) = &state.log {
+            state_log
         } else {
             ""
         })

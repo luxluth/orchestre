@@ -112,7 +112,7 @@ impl<S: Source> Iterator for Tap<S> {
         if self.at == 0 {
             self.channels = self.inner.channels().get();
         }
-        self.sum += sample as f32;
+        self.sum += sample;
         self.at += 1;
         if self.at >= self.channels {
             self.chunk.push(self.sum / self.channels as f32);

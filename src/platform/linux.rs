@@ -472,11 +472,9 @@ where
     if let Ok(val) = settings
         .read_one("org.freedesktop.appearance", "color-scheme")
         .await
-    {
-        if let Some(scheme) = parse_color_scheme(val) {
+        && let Some(scheme) = parse_color_scheme(val) {
             send(PlatformMessage::ColorSchemeChanged(scheme));
         }
-    }
 
     let player_iface = conn
         .object_server()
@@ -557,15 +555,12 @@ where
                 }
             }
             Some(signal) = theme_changes.next() => {
-                if let Ok(args) = signal.args() {
-                    if args.namespace == "org.freedesktop.appearance"
+                if let Ok(args) = signal.args()
+                    && args.namespace == "org.freedesktop.appearance"
                         && args.key == "color-scheme"
-                    {
-                        if let Some(scheme) = parse_color_scheme(args.value) {
+                        && let Some(scheme) = parse_color_scheme(args.value) {
                             send(PlatformMessage::ColorSchemeChanged(scheme));
                         }
-                    }
-                }
             }
         }
     }

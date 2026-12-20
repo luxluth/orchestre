@@ -116,7 +116,7 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
             (None, _) => false,
         };
         if new_group {
-            while tiles.len() % per_row != 0 {
+            while !tiles.len().is_multiple_of(per_row) {
                 tiles.push(Tile::Gap(tiles.len()));
             }
             tiles.extend(head);
@@ -252,7 +252,7 @@ fn group_tile(name: &str, open: Option<StageMsg>, side: f32, fg: Color) -> Body 
 
 /// Orders colors along the wheel, greys last (from light to dark).
 fn hue_key(c: Color) -> (u8, i32) {
-    let (r, g, b) = (c.r as f32 / 255., c.g as f32 / 255., c.b as f32 / 255.);
+    let (r, g, b) = (c.r / 255., c.g / 255., c.b / 255.);
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
     let d = max - min;

@@ -57,7 +57,7 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
     }
     match by {
         // Newest first: when the file came into the library.
-        0 => list.sort_by(|a, b| b.created_at.cmp(&a.created_at)),
+        0 => list.sort_by_key(|a| std::cmp::Reverse(a.created_at)),
         1 => list.sort_by_cached_key(|s| s.title.to_lowercase()),
         2 => list.sort_by_cached_key(|s| {
             let album = s
@@ -71,9 +71,9 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
                 s.track,
             )
         }),
-        3 => list.sort_by(|a, b| b.duration.cmp(&a.duration)),
+        3 => list.sort_by_key(|a| std::cmp::Reverse(a.duration)),
         // Liked only (see `songs_matching`), newest first.
-        LIKED => list.sort_by(|a, b| b.created_at.cmp(&a.created_at)),
+        LIKED => list.sort_by_key(|a| std::cmp::Reverse(a.created_at)),
         // Most played first; among equals, newest first.
         _ => list.sort_by(|a, b| {
             let plays = |s: &Song| data.listening.plays(&s.id);

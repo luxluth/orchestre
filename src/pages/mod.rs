@@ -34,7 +34,7 @@ macro_rules! colored {
 impl Theme {
     colored!(bg, clr!(0x181818FF), clr!(white));
     colored!(fg, clr!(white), clr!(black));
-    colored!(border, clr!(0x222222FF), clr!(0xe8e8e8FF));
+    colored!(border, clr!(0x222222FF), clr!(0xE8E8E8FF));
     // Behind the isles, a step darker than them.
     colored!(stage, clr!(0x101010FF), clr!(0xF0F0F0FF));
     // Where a moved isle will land.
@@ -48,11 +48,11 @@ impl Theme {
         hsl!(0, 58.6 / 100.0, 49.2 / 100.0),
         hsl!(360, 79.0 / 100.0, 49.2 / 100.0)
     );
-    colored!(teal_gray, clr!(0x2f2f2fff), clr!(0xddddddff));
-    colored!(teal_gray_accent, clr!(0x222222ff), clr!(0x9a9a9aff));
+    colored!(teal_gray, clr!(0x2F2F2FFF), clr!(0xDDDDDDFF));
+    colored!(teal_gray_accent, clr!(0x222222FF), clr!(0x9A9A9AFF));
 
     pub fn heading(&self, color: Option<Color>) -> impl Fn(Style) -> Style + '_ {
-        return move |s| {
+        move |s| {
             s.update_text_style(|t| {
                 t.font_size = 48.0.into();
                 t.color = color.unwrap_or(clr!(ll_blue));
@@ -60,11 +60,11 @@ impl Theme {
                 t.font_weight = FontWeight::BOLD;
                 t.wrap = true;
             })
-        };
+        }
     }
 
     pub fn h2(&self, color: Option<Color>) -> impl Fn(Style) -> Style + '_ {
-        return move |s| {
+        move |s| {
             s.update_text_style(|t| {
                 t.font_size = 32.0.into();
                 t.color = color.unwrap_or(self.fg());
@@ -72,18 +72,18 @@ impl Theme {
                 t.font_weight = FontWeight::BOLD;
                 t.wrap = true;
             })
-        };
+        }
     }
 
     pub fn subtitle(&self, color: Option<Color>) -> impl Fn(Style) -> Style + '_ {
-        return move |s| {
+        move |s| {
             s.update_text_style(|t| {
                 t.font_size = 14.0.into();
                 t.color = color.unwrap_or(self.fg());
                 t.font_family = InterVariable.name();
             })
             .opacity(0.7)
-        };
+        }
     }
 }
 
