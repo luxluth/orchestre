@@ -166,9 +166,9 @@ pub struct StageState {
     next_id: u32,
     /// The isle grown over the whole stage.
     pub expanded: Option<IsleId>,
-    /// A detail isle opened when the stage had no room for it: it floats
-    /// over the whole stage, off the layout, until it is closed.
-    floating: Option<IsleId>,
+    /// Detail isles opened when the stage had no room, stacked so each
+    /// can step back to the previous one until the stack is dismissed.
+    floating: Vec<IsleId>,
     /// The stage's size in pixels, once laid out.
     pub size: Option<(f32, f32)>,
     /// Where the stage's top-left corner is in the window, to place the
@@ -228,7 +228,7 @@ impl StageState {
             layout,
             isles,
             expanded: None,
-            floating: None,
+            floating: Vec::new(),
             size: None,
             origin: (0., 0.),
             resizing: None,
@@ -252,7 +252,7 @@ impl StageState {
     /// `id` is the only isle on the stage. A floating isle is off the
     /// stage, so it can always be closed.
     pub fn is_last(&self, id: IsleId) -> bool {
-        self.floating != Some(id)
+        !self.is_floating(id)
             && matches!(self.layout.cols.as_slice(), [col] if col.slots.len() == 1)
     }
 
@@ -376,8 +376,11 @@ pub enum StageMsg {
     },
     /// The lyrics follow the song again.
     LyricsFollow,
-    /// Escape: puts back an isle being moved, else closes the add menu,
-    /// else folds the grown isle back.
+    /// Steps back one level in the floating isle stack.
+    Back,
+    /// Escape: puts back an isle being moved, else closes the add menu or
+    /// settings, else steps back in the floating stack, else folds the grown
+    /// isle back.
     Dismiss,
 }
 
@@ -422,45 +425,90 @@ impl StageState {
         )
     }
 
+    fn top_floating(&self) -> Option<IsleId> {
+        self.floating.last().copied()
+    }
+
+    fn is_floating(&self, id: IsleId) -> bool {
+        self.floating.contains(&id)
+    }
+
+    fn active_overlay(&self) -> Option<IsleId> {
+        self.top_floating().or(self.expanded)
+    }
+
+    fn pop_floating(&mut self) -> bool {
+        let Some(id) = self.floating.pop() else {
+            return false;
+        };
+        self.isles.retain(|i| i.id != id);
+        true
+    }
+
+    fn clear_floating(&mut self) {
+        if self.floating.is_empty() {
+            return;
+        }
+        let ids: Vec<IsleId> = self.floating.drain(..).collect();
+        self.isles.retain(|i| !ids.contains(&i.id));
+    }
+
     /// Whether Escape has something to close.
     pub fn can_dismiss(&self) -> bool {
-        self.moving.is_some() || self.adding || self.expanded.is_some() || self.floating.is_some()
+        self.moving.is_some()
+            || self.adding
+            || self.settings
+            || self.expanded.is_some()
+            || !self.floating.is_empty()
     }
 
     /// Whether `id` covers the whole stage: grown, or floating.
     fn over_stage(&self, id: IsleId) -> bool {
-        self.expanded == Some(id) || self.floating == Some(id)
+        self.expanded == Some(id) || self.is_floating(id)
     }
 
     /// Shows `kind`'s subject in the detail isle of its kind: the one on the
     /// stage, or a new one beside `from` (or anywhere there is room, or
-    /// floating over the stage when there is none).
+    /// stacked over the stage when there is none or an overlay is open).
     fn open(&mut self, kind: IsleKind, from: IsleId) {
-        if let Some(isle) = self.isles.iter_mut().find(|i| i.kind.same_kind(kind)) {
-            isle.kind = kind;
+        if self.expanded.is_none() && self.floating.is_empty() {
+            if let Some(isle) = self.isles.iter_mut().find(|i| i.kind.same_kind(kind)) {
+                isle.kind = kind;
+                return;
+            }
+            let id = IsleId(self.next_id);
+            self.next_id += 1;
+            self.isles.push(Isle { id, kind, by: 0 });
+            let (cw, ch) = self.cell_size();
+            let wide = self
+                .layout
+                .cells()
+                .into_iter()
+                .find(|(i, _)| *i == from)
+                .is_some_and(|(_, c)| c.w as f32 * cw >= c.h as f32 * ch);
+            let sides = if wide {
+                [Side::Right, Side::Bottom]
+            } else {
+                [Side::Bottom, Side::Right]
+            };
+            let placed = sides.into_iter().any(|s| self.layout.split(from, id, s))
+                || self.layout.place(id, cw / ch.max(1.));
+            if !placed {
+                self.floating.push(id);
+            }
+            return;
+        }
+        if self
+            .top_floating()
+            .and_then(|top| self.isles.iter().find(|i| i.id == top))
+            .is_some_and(|i| i.kind == kind)
+        {
             return;
         }
         let id = IsleId(self.next_id);
         self.next_id += 1;
         self.isles.push(Isle { id, kind, by: 0 });
-        let (cw, ch) = self.cell_size();
-        let wide = self
-            .layout
-            .cells()
-            .into_iter()
-            .find(|(i, _)| *i == from)
-            .is_some_and(|(_, c)| c.w as f32 * cw >= c.h as f32 * ch);
-        let sides = if wide {
-            [Side::Right, Side::Bottom]
-        } else {
-            [Side::Bottom, Side::Right]
-        };
-        let placed = self.expanded.is_none()
-            && (sides.into_iter().any(|s| self.layout.split(from, id, s))
-                || self.layout.place(id, cw / ch.max(1.)));
-        if !placed {
-            self.floating = Some(id);
-        }
+        self.floating.push(id);
     }
 
     fn rect_of(&self, id: IsleId) -> Option<Px> {
@@ -546,7 +594,7 @@ impl StageState {
                 offset,
                 pointer,
             } => {
-                if self.expanded.is_some() || self.floating.is_some() {
+                if self.expanded.is_some() || !self.floating.is_empty() {
                     return;
                 }
                 self.follow(id, offset, pointer);
@@ -578,9 +626,8 @@ impl StageState {
                     self.resizing = None;
                 }
             }
-            StageMsg::Close(id) if self.floating == Some(id) => {
-                self.floating = None;
-                self.isles.retain(|i| i.id != id);
+            StageMsg::Close(id) if self.is_floating(id) => {
+                self.clear_floating();
             }
             StageMsg::Close(id) => {
                 if self.layout.remove(id) {
@@ -591,8 +638,8 @@ impl StageState {
                 }
             }
             // A floating isle has no place to fold back to.
-            StageMsg::ToggleExpand(id) if self.floating == Some(id) => {
-                self.update(StageMsg::Close(id));
+            StageMsg::ToggleExpand(id) if self.is_floating(id) => {
+                self.clear_floating();
             }
             StageMsg::ToggleExpand(id) => {
                 self.expanded = if self.expanded == Some(id) {
@@ -620,6 +667,7 @@ impl StageState {
                     self.isles.push(Isle { id, kind, by: 0 });
                     self.adding = false;
                     self.expanded = None;
+                    self.clear_floating();
                 }
             }
             // Handled by the app.
@@ -636,19 +684,35 @@ impl StageState {
             }
             StageMsg::Summon(kind) => {
                 self.adding = false;
-                if let Some(isle) = self.isles.iter().find(|i| i.kind.same_kind(kind)) {
-                    self.expanded = Some(isle.id);
+                if let Some(id) = self
+                    .isles
+                    .iter()
+                    .find(|i| !self.is_floating(i.id) && i.kind.same_kind(kind))
+                    .map(|i| i.id)
+                {
+                    self.clear_floating();
+                    self.expanded = Some(id);
+                    return;
+                }
+                if self
+                    .top_floating()
+                    .and_then(|top| self.isles.iter().find(|i| i.id == top))
+                    .is_some_and(|i| i.kind.same_kind(kind))
+                {
                     return;
                 }
                 let id = IsleId(self.next_id);
                 self.next_id += 1;
                 self.isles.push(Isle { id, kind, by: 0 });
                 let (cw, ch) = self.cell_size();
-                if self.floating.is_none() && self.layout.place(id, cw / ch.max(1.)) {
+                if self.floating.is_empty() && self.layout.place(id, cw / ch.max(1.)) {
                     self.expanded = Some(id);
                 } else {
-                    self.floating = Some(id);
+                    self.floating.push(id);
                 }
+            }
+            StageMsg::Back => {
+                self.pop_floating();
             }
             StageMsg::LyricsWheel {
                 song,
@@ -709,8 +773,7 @@ impl StageState {
                     self.adding = false;
                 } else if self.settings {
                     self.settings = false;
-                } else if let Some(id) = self.floating {
-                    self.update(StageMsg::Close(id));
+                } else if self.pop_floating() {
                 } else {
                     self.expanded = None;
                 }
@@ -831,7 +894,8 @@ fn isle_view(
 ) -> impl View<StageState, Message = StageMsg> + use<> {
     let cell = state.cell_size();
     let expanded = state.over_stage(isle.id);
-    let hidden = (state.expanded.is_some() || state.floating.is_some()) && !expanded;
+    let active = state.active_overlay();
+    let hidden = active.is_some_and(|a| a != isle.id);
     let lifted = state.moving.as_ref().filter(|m| m.id == isle.id);
     let r = if let Some(m) = lifted {
         Px {
@@ -906,6 +970,13 @@ fn isle_view(
     })
     .on_double_click(move |_, _| Some(StageMsg::ToggleExpand(isle.id)));
 
+    let back = state
+        .floating
+        .iter()
+        .position(|&id| id == isle.id)
+        .is_some_and(|pos| pos > 0)
+        .then(|| icon_button(icons::CHEVRON_LEFT, fg, StageMsg::Back));
+
     // A lens's ways of showing, all of them when the header has room beside
     // the title, else the one in use, which moves to the next when clicked.
     // Widths are guessed from the words: the header is built before it is
@@ -914,7 +985,7 @@ fn isle_view(
     let chip_w = |name: &str| name.chars().count() as f32 * 5.6 + 16.;
     let all_w: f32 = orders.iter().map(|o| chip_w(o)).sum();
     let title_w = isle.kind.name().len() as f32 * 7.4 + meta.len() as f32 * 6.8 + 8.;
-    let buttons_w = 56.;
+    let buttons_w = if back.is_some() { 88. } else { 56. };
     let room = r.w - 2. - PAD_LEFT - PAD_RIGHT - buttons_w - title_w - 16.;
     let shown: Vec<usize> = if all_w <= room {
         (0..orders.len()).collect()
@@ -967,6 +1038,7 @@ fn isle_view(
     });
 
     let header = row((
+        back,
         title,
         chips,
         icon_button(
@@ -1046,7 +1118,7 @@ fn isle_view(
         style
             .z_index(if lifted.is_some() {
                 3
-            } else if expanded {
+            } else if active == Some(isle.id) {
                 2
             } else {
                 1
@@ -1313,7 +1385,7 @@ pub fn render(
         Vec::new()
     };
     let isles = keyed_sequence(state.isles.iter().filter_map(|isle| {
-        let c = if state.floating == Some(isle.id) && state.size.is_some() {
+        let c = if state.is_floating(isle.id) && state.size.is_some() {
             Cells {
                 x: 0,
                 y: 0,
@@ -1342,7 +1414,7 @@ pub fn render(
 
     let seams: Vec<(Gutter, Cells)> = if state.size.is_some()
         && state.expanded.is_none()
-        && state.floating.is_none()
+        && state.floating.is_empty()
         && state.moving.is_none()
     {
         state.layout.gutters()
@@ -1415,5 +1487,229 @@ mod tests {
         // Asked anyway, it stays.
         stage.update(StageMsg::Close(*last));
         assert_eq!(stage.isles.len(), 1);
+    }
+
+    fn full_stage(with_now_playing: bool) -> StageState {
+        let mut isles = Vec::with_capacity(12);
+        let mut cols = Vec::with_capacity(4);
+        let mut id = 1u32;
+        for c in 0..4 {
+            let mut slots = Vec::with_capacity(3);
+            for r in 0..3 {
+                let kind = match (c, r) {
+                    (0, 0) if with_now_playing => IsleKind::NowPlaying,
+                    (0, 1) => IsleKind::Artists,
+                    (0, 2) => IsleKind::Albums,
+                    _ => IsleKind::Tracks,
+                };
+                let isle_id = IsleId(id);
+                id += 1;
+                isles.push(Isle {
+                    id: isle_id,
+                    kind,
+                    by: 0,
+                });
+                slots.push(Slot { id: isle_id, h: 2 });
+            }
+            cols.push(Column { w: 3, slots });
+        }
+        let mut stage = StageState::with(Layout { cols }, isles);
+        stage.size = Some((1200., 800.));
+        stage
+    }
+
+    #[test]
+    fn floating_stack_back_and_reopen() {
+        let mut stage = full_stage(true);
+        let artists_id = stage
+            .isles
+            .iter()
+            .find(|i| i.kind == IsleKind::Artists)
+            .unwrap()
+            .id;
+        let albums_id = stage
+            .isles
+            .iter()
+            .find(|i| i.kind == IsleKind::Albums)
+            .unwrap()
+            .id;
+
+        let a1 = Id::from_bytes("artist-1");
+        let a2 = Id::from_bytes("artist-2");
+        let al1 = Id::from_bytes("album-1");
+        let al2 = Id::from_bytes("album-2");
+
+        // Artist -> Album -> Dismiss -> Dismiss -> click another Artist
+        stage.update(StageMsg::Open {
+            kind: IsleKind::Artist(a1),
+            from: artists_id,
+        });
+        assert_eq!(stage.floating.len(), 1);
+        let artist_float = stage.top_floating().unwrap();
+
+        stage.update(StageMsg::Open {
+            kind: IsleKind::Album(al1),
+            from: artist_float,
+        });
+        assert_eq!(stage.floating.len(), 2);
+        let album_float = stage.top_floating().unwrap();
+        assert_ne!(artist_float, album_float);
+
+        stage.update(StageMsg::Dismiss);
+        assert_eq!(stage.floating, vec![artist_float]);
+
+        stage.update(StageMsg::Dismiss);
+        assert!(stage.floating.is_empty());
+        assert_eq!(stage.isles.len(), stage.layout.len());
+
+        stage.update(StageMsg::Open {
+            kind: IsleKind::Artist(a2),
+            from: artists_id,
+        });
+        assert_eq!(stage.floating.len(), 1);
+        assert_eq!(stage.isles.last().unwrap().kind, IsleKind::Artist(a2));
+        stage.update(StageMsg::Dismiss);
+        assert!(stage.floating.is_empty());
+
+        // Album -> Artist -> Back -> Back -> click another Album
+        stage.update(StageMsg::Open {
+            kind: IsleKind::Album(al1),
+            from: albums_id,
+        });
+        let album_float = stage.top_floating().unwrap();
+        stage.update(StageMsg::Open {
+            kind: IsleKind::Artist(a1),
+            from: album_float,
+        });
+        assert_eq!(stage.floating.len(), 2);
+
+        stage.update(StageMsg::Back);
+        assert_eq!(stage.floating, vec![album_float]);
+
+        stage.update(StageMsg::Back);
+        assert!(stage.floating.is_empty());
+        assert_eq!(stage.isles.len(), stage.layout.len());
+
+        stage.update(StageMsg::Open {
+            kind: IsleKind::Album(al2),
+            from: albums_id,
+        });
+        assert_eq!(stage.floating.len(), 1);
+        assert_eq!(stage.isles.last().unwrap().kind, IsleKind::Album(al2));
+    }
+
+    #[test]
+    fn floating_stack_action_buttons_dismiss_stack() {
+        let mut stage = full_stage(true);
+        let artists_id = stage
+            .isles
+            .iter()
+            .find(|i| i.kind == IsleKind::Artists)
+            .unwrap()
+            .id;
+        let a1 = Id::from_bytes("artist-1");
+        let a2 = Id::from_bytes("artist-2");
+        let al1 = Id::from_bytes("album-1");
+
+        // Close on top floating isle dismisses the entire stack.
+        stage.update(StageMsg::Open {
+            kind: IsleKind::Artist(a1),
+            from: artists_id,
+        });
+        let top = stage.top_floating().unwrap();
+        stage.update(StageMsg::Open {
+            kind: IsleKind::Album(al1),
+            from: top,
+        });
+        let top = stage.top_floating().unwrap();
+        stage.update(StageMsg::Open {
+            kind: IsleKind::Artist(a2),
+            from: top,
+        });
+        assert_eq!(stage.floating.len(), 3);
+        let top = stage.top_floating().unwrap();
+
+        stage.update(StageMsg::Close(top));
+        assert!(stage.floating.is_empty());
+        assert_eq!(stage.isles.len(), stage.layout.len());
+
+        // ToggleExpand (minimize) on top floating isle also dismisses the stack.
+        stage.update(StageMsg::Open {
+            kind: IsleKind::Artist(a1),
+            from: artists_id,
+        });
+        let top = stage.top_floating().unwrap();
+        stage.update(StageMsg::Open {
+            kind: IsleKind::Album(al1),
+            from: top,
+        });
+        let top = stage.top_floating().unwrap();
+        stage.update(StageMsg::ToggleExpand(top));
+        assert!(stage.floating.is_empty());
+        assert_eq!(stage.isles.len(), stage.layout.len());
+
+        // Both Artist and Album can still be opened cleanly afterward.
+        stage.update(StageMsg::Open {
+            kind: IsleKind::Artist(a1),
+            from: artists_id,
+        });
+        assert_eq!(stage.floating.len(), 1);
+        stage.update(StageMsg::Dismiss);
+        stage.update(StageMsg::Open {
+            kind: IsleKind::Album(al1),
+            from: artists_id,
+        });
+        assert_eq!(stage.floating.len(), 1);
+    }
+
+    #[test]
+    fn summon_maintains_floating_invariant() {
+        // Without NowPlaying on stage: Summon pushes on top of floating stack.
+        let mut stage = full_stage(false);
+        let artists_id = stage
+            .isles
+            .iter()
+            .find(|i| i.kind == IsleKind::Artists)
+            .unwrap()
+            .id;
+        let a1 = Id::from_bytes("artist-1");
+
+        stage.update(StageMsg::Open {
+            kind: IsleKind::Artist(a1),
+            from: artists_id,
+        });
+        let artist_float = stage.top_floating().unwrap();
+        stage.update(StageMsg::Summon(IsleKind::NowPlaying));
+        assert_eq!(stage.floating.len(), 2);
+        assert!(stage.expanded.is_none());
+
+        stage.update(StageMsg::Dismiss);
+        assert_eq!(stage.floating, vec![artist_float]);
+
+        // With NowPlaying tiled on stage: Summon clears floating stack and expands it.
+        let mut stage = full_stage(true);
+        let artists_id = stage
+            .isles
+            .iter()
+            .find(|i| i.kind == IsleKind::Artists)
+            .unwrap()
+            .id;
+        let np_id = stage
+            .isles
+            .iter()
+            .find(|i| i.kind == IsleKind::NowPlaying)
+            .unwrap()
+            .id;
+
+        stage.update(StageMsg::Open {
+            kind: IsleKind::Artist(a1),
+            from: artists_id,
+        });
+        assert_eq!(stage.floating.len(), 1);
+
+        stage.update(StageMsg::Summon(IsleKind::NowPlaying));
+        assert!(stage.floating.is_empty());
+        assert_eq!(stage.expanded, Some(np_id));
+        assert_eq!(stage.isles.len(), stage.layout.len());
     }
 }
