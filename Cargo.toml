@@ -1,6 +1,6 @@
 [package]
 name = "orchestre"
-version = "1.0.0-beta.3"
+version = "1.0.0-beta.4"
 edition = "2024"
 description = "The only music player you'll ever need"
 authors = ["luxluth <delphin.blehoussi93@gmail.com>"]
