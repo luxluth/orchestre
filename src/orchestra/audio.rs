@@ -610,17 +610,19 @@ impl MusicPlayer {
     /// What comes after the current track. `auto` is true when the current
     /// track ended by itself: only then does "loop track" repeat it.
     fn peek_next(&self, auto: bool) -> Option<Next> {
-        if auto && self.loop_mode == LoopMode::Track
-            && let Some(ps) = self.playing_song.as_ref() {
-                return Some(Next {
-                    item: QueueItem {
-                        queue_id: ps.queue_id,
-                        song_id: ps.song_id,
-                    },
-                    kind: ps.qorigin,
-                    step: Step::Repeat,
-                });
-            }
+        if auto
+            && self.loop_mode == LoopMode::Track
+            && let Some(ps) = self.playing_song.as_ref()
+        {
+            return Some(Next {
+                item: QueueItem {
+                    queue_id: ps.queue_id,
+                    song_id: ps.song_id,
+                },
+                kind: ps.qorigin,
+                step: Step::Repeat,
+            });
+        }
 
         if let Some(&item) = self.override_queue.first() {
             return Some(Next {
@@ -835,19 +837,20 @@ impl MusicPlayer {
         }
 
         if let Some(ps) = self.playing_song.as_ref()
-            && ps.qorigin == QueueKind::Override {
-                if self.cursor < self.order.len() {
-                    let item = self.playback_queue[self.order[self.cursor]];
-                    let next = Next {
-                        item,
-                        kind: QueueKind::Normal,
-                        step: Step::Cursor(self.cursor),
-                    };
-                    self.advance(next, false);
-                    self.start_current();
-                }
-                return;
+            && ps.qorigin == QueueKind::Override
+        {
+            if self.cursor < self.order.len() {
+                let item = self.playback_queue[self.order[self.cursor]];
+                let next = Next {
+                    item,
+                    kind: QueueKind::Normal,
+                    step: Step::Cursor(self.cursor),
+                };
+                self.advance(next, false);
+                self.start_current();
             }
+            return;
+        }
 
         let Some(prev_item) = self.history.pop() else {
             self.seek(Duration::ZERO);
@@ -944,12 +947,14 @@ impl MusicPlayer {
                 };
 
                 if let Some(ps) = self.playing_song.as_ref()
-                    && ps.qorigin == QueueKind::Normal && target_pos > self.cursor {
-                        for pos in self.cursor..target_pos {
-                            let idx = self.order[pos];
-                            self.history.push(self.playback_queue[idx]);
-                        }
+                    && ps.qorigin == QueueKind::Normal
+                    && target_pos > self.cursor
+                {
+                    for pos in self.cursor..target_pos {
+                        let idx = self.order[pos];
+                        self.history.push(self.playback_queue[idx]);
                     }
+                }
 
                 let next = Next {
                     item: self.playback_queue[self.order[target_pos]],

@@ -472,9 +472,10 @@ where
     if let Ok(val) = settings
         .read_one("org.freedesktop.appearance", "color-scheme")
         .await
-        && let Some(scheme) = parse_color_scheme(val) {
-            send(PlatformMessage::ColorSchemeChanged(scheme));
-        }
+        && let Some(scheme) = parse_color_scheme(val)
+    {
+        send(PlatformMessage::ColorSchemeChanged(scheme));
+    }
 
     let player_iface = conn
         .object_server()

@@ -682,10 +682,13 @@ fn prune_cover_store(collection: &MusicCollection) {
             .file_name()
             .to_string_lossy()
             .starts_with("__unresolved");
-        if !is_default && path.is_file() && !keep.contains(&path)
-            && let Err(e) = fs::remove_file(&path) {
-                log::warn!("cannot remove stale cover {}: {e}", path.display());
-            }
+        if !is_default
+            && path.is_file()
+            && !keep.contains(&path)
+            && let Err(e) = fs::remove_file(&path)
+        {
+            log::warn!("cannot remove stale cover {}: {e}", path.display());
+        }
     }
 }
 
