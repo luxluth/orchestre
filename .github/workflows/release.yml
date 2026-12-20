@@ -40,10 +40,9 @@ jobs:
       matrix:
         include:
           - arch: x86_64
-            runner: ubuntu-22.04
+            runner: ubuntu-latest
           - arch: aarch64
-            runner: ubuntu-22.04-arm
-    # 22.04 keeps the glibc requirement low (2.35) so the binaries run on older distros.
+            runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
@@ -95,8 +94,9 @@ jobs:
     steps:
       - name: Install dependencies
         run: |
-          pacman -Syu --noconfirm --needed git rust \
-            alsa-lib fontconfig freetype2 libxkbcommon vulkan-icd-loader wayland pipewire pipewire-audio pipewire-alsa pipewire-pulse
+          pacman -Syu --noconfirm --needed git rust clang \
+            alsa-lib fontconfig freetype2 libxkbcommon vulkan-icd-loader \
+            wayland pipewire pipewire-audio pipewire-alsa pipewire-pulse
 
       - uses: actions/checkout@v7
 
