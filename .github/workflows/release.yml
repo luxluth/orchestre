@@ -51,7 +51,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libasound2-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev file
+          sudo apt-get install -y pkg-config libasound2-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev file pipewire pipewire-audio-client-libraries pipewire-pulse pipewire-jack pipewire-alsa
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -96,7 +96,7 @@ jobs:
       - name: Install dependencies
         run: |
           pacman -Syu --noconfirm --needed git rust \
-            alsa-lib fontconfig freetype2 libxkbcommon vulkan-icd-loader wayland
+            alsa-lib fontconfig freetype2 libxkbcommon vulkan-icd-loader wayland pipewire pipewire-audio pipewire-alsa pipewire-pulse
 
       - uses: actions/checkout@v7
 
