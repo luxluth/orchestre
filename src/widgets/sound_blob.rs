@@ -83,13 +83,15 @@ pub struct SoundBlob {
     level: f32,
     /// Still and settled: no need for more frames until something changes.
     idle: bool,
+    playing: bool,
     data: Vec<f32>,
 }
 
 impl SoundBlob {
-    pub fn new(look: Look) -> Self {
+    pub fn new(look: Look, playing: bool) -> Self {
         Self {
             look,
+            playing,
             aspect: 1.,
             data: vec![0.; POINTS * TRAIL],
             ..Default::default()
@@ -194,6 +196,7 @@ impl WgpuPainter for SoundBlob {
     /// and the motion carry on.
     fn update(&mut self, new: Self) {
         self.look = new.look;
+        self.playing = new.playing;
     }
 
     fn resize(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, width: u32, height: u32) {
@@ -232,7 +235,7 @@ impl WgpuPainter for SoundBlob {
         for s in &mut self.data {
             *s *= self.level;
         }
-        self.idle = !live && self.level == 0.;
+        self.idle = !self.playing && !live && self.level == 0.;
 
         let look = self.look;
         let uniforms = Uniforms {

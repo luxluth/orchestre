@@ -14,7 +14,7 @@ use mtk::{
     },
 };
 
-use super::{Body, Room, StageData};
+use super::{Body, Room};
 use crate::{
     fonts::Font::{InterVariable, Iosevka},
     orchestra::{
@@ -316,11 +316,11 @@ pub(super) fn album_strip(
     albums: &[&Album],
     side: f32,
     room: Room,
-    data: &StageData,
+    orch: &Orchestra,
 ) -> impl View<StageState, Message = StageMsg> + use<> {
     let Room { fg, id: from, .. } = room;
     let items = keyed_sequence(albums.iter().map(|album| {
-        let (path, tint) = album_art(Some(album), data.orchestra, fg);
+        let (path, tint) = album_art(Some(album), orch, fg);
         let year = album
             .date
             .filter(|d| d.year > 0)
@@ -390,11 +390,14 @@ pub(super) fn album_art(album: Option<&Album>, orch: &Orchestra, fg: Color) -> (
 }
 
 /// An artist's albums, oldest first.
-pub(super) fn artist_albums<'a>(artist: Id, data: &StageData<'a>) -> Vec<&'a Album> {
-    let mut albums: Vec<&Album> = data
-        .albums
+pub(super) fn artist_albums<'a>(
+    artist: Id,
+    album_ids: &[Id],
+    orch: &'a Orchestra,
+) -> Vec<&'a Album> {
+    let mut albums: Vec<&Album> = album_ids
         .iter()
-        .filter_map(|id| data.orchestra.get_album(id))
+        .filter_map(|id| orch.get_album(id))
         .filter(|a| a.artist == Some(artist))
         .collect();
     albums.sort_by_key(|a| a.date.map(|d| (d.year, d.month, d.day)));

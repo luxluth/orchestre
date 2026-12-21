@@ -97,6 +97,9 @@ pub struct Supervisor {
     /// stage's lenses start from.
     pub songs: Arc<Vec<Id>>,
     pub albums: Arc<Vec<Id>>,
+    pub library_rev: u64,
+    pub library_totals: String,
+    pub artist_count: usize,
     pub player: PlayerState,
     pub stage: StageState,
     /// The current track's lyrics, loaded when it starts, and the track
@@ -123,7 +126,8 @@ pub struct Supervisor {
     /// read.
     pub scanning: Option<String>,
     /// Plays and likes, saved in the data directory.
-    pub listening: Listening,
+    pub listening: Arc<Listening>,
+    pub listening_rev: u64,
     /// A timer is on its way to bring lyrics read by hand back.
     pub lyrics_return_pending: bool,
     /// How much of the current track was heard, toward a play.
@@ -147,7 +151,8 @@ fn hear(state: &mut Supervisor) {
         playing,
         length,
     ) {
-        state.listening.count_play(played);
+        Arc::make_mut(&mut state.listening).count_play(played);
+        state.listening_rev += 1;
         save_listening(&state.listening);
     }
 }
@@ -242,8 +247,26 @@ fn list_library(state: &mut Supervisor) {
     });
     let mut albums: Vec<&Album> = orch.collection.albums.values().collect();
     albums.sort_by_cached_key(|a| a.name.to_lowercase());
+    let total_duration: Duration = songs.iter().map(|s| s.duration).sum();
+    let mut seen_artists: std::collections::HashSet<Id> = std::collections::HashSet::new();
+    for song in &songs {
+        for &a in &song.artists {
+            if orch.get_artist(&a).is_some() {
+                seen_artists.insert(a);
+            }
+        }
+    }
+    state.artist_count = seen_artists.len();
+    state.library_totals = [
+        pages::stage::isles::plural(songs.len(), "track"),
+        pages::stage::isles::plural(albums.len(), "album"),
+        pages::stage::isles::plural(orch.collection.artists.len(), "artist"),
+        pages::stage::isles::minutes(total_duration),
+    ]
+    .join(" · ");
     state.songs = Arc::new(songs.iter().map(|s| s.id).collect());
     state.albums = Arc::new(albums.iter().map(|a| a.id).collect());
+    state.library_rev += 1;
 }
 
 /// `msg`, once `wait` has passed.
@@ -258,7 +281,8 @@ fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
     match msg {
         AppMsg::Stage(StageMsg::Player(msg)) => return update(state, AppMsg::PlayerUi(msg)),
         AppMsg::Stage(StageMsg::ToggleLike(song)) => {
-            state.listening.toggle_like(song);
+            Arc::make_mut(&mut state.listening).toggle_like(song);
+            state.listening_rev += 1;
             save_listening(&state.listening);
             return None;
         }
@@ -646,13 +670,17 @@ fn render_page(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + 
                 &StageData {
                     orchestra: orch,
                     player: &state.player,
-                    lyrics: state.lyrics.as_deref(),
+                    lyrics: state.lyrics.as_ref(),
                     lyric_line: state.lyric_line,
                     lyric_pos: state.lyric_pos,
                     songs: state.songs.clone(),
                     albums: state.albums.clone(),
+                    library_rev: state.library_rev,
+                    library_totals: &state.library_totals,
+                    artist_count: state.artist_count,
                     config: &state.config,
                     listening: &state.listening,
+                    listening_rev: state.listening_rev,
                     scanning: state.scanning.as_deref(),
                 },
                 state.theme,
@@ -690,6 +718,9 @@ fn main() {
         landing: LandingState::default(),
         songs: Arc::default(),
         albums: Arc::default(),
+        library_rev: 0,
+        library_totals: String::new(),
+        artist_count: 0,
         player: PlayerState {
             accent_fixed: !config.accent_from_cover,
             ..PlayerState::default()
@@ -706,7 +737,8 @@ fn main() {
         orchestra: None,
         config: config.clone(),
         scanning: None,
-        listening: Listening::load(),
+        listening: Arc::new(Listening::load()),
+        listening_rev: 0,
         lyrics_return_pending: false,
         heard: None,
         output_device: None,

@@ -14,6 +14,7 @@ pub mod settings;
 
 use std::{
     collections::{HashMap, HashSet},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -63,7 +64,7 @@ const HEADER_H: f32 = 24.;
 const HEADER_GAP: f32 = 6.;
 /// How long an isle takes to reach a new rectangle, on [`FLIGHT`]: mtk fits
 /// the spring to the duration, so it lands at about a third of it.
-const MOVE_MS: f64 = 520.;
+pub(super) const MOVE_MS: f64 = 520.;
 /// How far the pointer must go before a pressed title lifts its isle; a
 /// click or a double click stays a click.
 const LIFT: f32 = 5.;
@@ -188,7 +189,8 @@ pub struct StageState {
     /// being sung into place.
     /// Each view of the lyrics measures its own lines: the Lyrics isle and
     /// Now playing's lyrics wrap them at different widths.
-    lyric_heights: HashMap<IsleId, (Id, Vec<f32>)>,
+    lyric_heights: HashMap<IsleId, (Id, Arc<Vec<f32>>)>,
+    lyric_heights_rev: u64,
     /// Lyrics moved by hand with the wheel: this song's, this far from
     /// where they follow the song.
     pub lyric_reading: Option<(Id, f32)>,
@@ -234,6 +236,7 @@ impl StageState {
             resizing: None,
             moving: None,
             lyric_heights: HashMap::new(),
+            lyric_heights_rev: 0,
             lyric_reading: None,
             lyric_turned_at: None,
             lyric_motion: LyricMotion::Spring,
@@ -449,7 +452,7 @@ impl StageState {
         if self.floating.is_empty() {
             return;
         }
-        let ids: Vec<IsleId> = self.floating.drain(..).collect();
+        let ids: Vec<IsleId> = std::mem::take(&mut self.floating);
         self.isles.retain(|i| !ids.contains(&i.id));
     }
 
@@ -755,16 +758,28 @@ impl StageState {
                 self.lyric_snap.clear();
             }
             StageMsg::LyricHeight(isle, song, i, h) => {
-                let slot = self.lyric_heights.entry(isle).or_insert((song, Vec::new()));
+                let slot = self
+                    .lyric_heights
+                    .entry(isle)
+                    .or_insert_with(|| (song, Arc::new(Vec::new())));
+                let mut changed = false;
                 if slot.0 != song {
-                    *slot = (song, Vec::new());
+                    *slot = (song, Arc::new(Vec::new()));
+                    changed = true;
                 }
-                let heights = &mut slot.1;
+                let heights = Arc::make_mut(&mut slot.1);
                 self.lyric_snap.insert(isle);
                 if heights.len() <= i {
                     heights.resize(i + 1, 0.);
+                    changed = true;
                 }
-                heights[i] = h;
+                if (heights[i] - h).abs() >= 0.5 {
+                    heights[i] = h;
+                    changed = true;
+                }
+                if changed {
+                    self.lyric_heights_rev += 1;
+                }
             }
             StageMsg::Dismiss => {
                 if let Some(m) = self.moving.take() {
@@ -1069,6 +1084,7 @@ fn isle_view(
         fg,
         bg,
         expanded,
+        hidden,
         id: isle.id,
     };
     // Not clipped: the isle's own clip bounds it, and a body flush with its
@@ -1249,20 +1265,7 @@ fn top_bar(
     theme: Theme,
 ) -> impl View<StageState, Message = StageMsg> + use<> {
     let fg = theme.fg();
-    let orch = data.orchestra;
-    let length = data
-        .songs
-        .iter()
-        .filter_map(|id| orch.get_song(id))
-        .map(|s| s.duration)
-        .sum();
-    let totals = [
-        isles::plural(data.songs.len(), "track"),
-        isles::plural(data.albums.len(), "album"),
-        isles::plural(orch.collection.artists.len(), "artist"),
-        isles::minutes(length),
-    ]
-    .join(" · ");
+    let totals = data.library_totals;
     let add = row((
         icon(icons::PLUS, fg, 14.),
         text("Add").style(Style::new().set_text_style(label(13., FontWeight::MEDIUM, fg))),
@@ -1330,7 +1333,7 @@ fn top_bar(
                         .height(Size::px(21.))
                         .flex_shrink(0.),
                 ),
-            text(&totals).style(
+            text(totals).style(
                 Style::new().set_text_style(
                     TextStyle::new()
                         .font_size(11.)

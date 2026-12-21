@@ -16,7 +16,7 @@ use std::{sync::Arc, time::Duration};
 
 use mtk::{Color, ui::BoxedView};
 
-pub(super) use self::common::{minutes, plural};
+pub use self::common::{minutes, plural};
 pub use self::now_playing::volume;
 use super::{IsleKind, StageMsg, StageState, layout::IsleId};
 use crate::{
@@ -28,15 +28,19 @@ use crate::{
 pub struct StageData<'a> {
     pub orchestra: &'a Arc<Orchestra>,
     pub player: &'a PlayerState,
-    pub lyrics: Option<&'a Lyrics>,
+    pub lyrics: Option<&'a Arc<Lyrics>>,
     /// The lyric line being sung, and the playback position it was synced at.
     pub lyric_line: Option<usize>,
     pub lyric_pos: Duration,
     /// Every song and every album, in the library's order.
     pub songs: Arc<Vec<Id>>,
     pub albums: Arc<Vec<Id>>,
+    pub library_rev: u64,
+    pub library_totals: &'a str,
+    pub artist_count: usize,
     pub config: &'a Config,
-    pub listening: &'a Listening,
+    pub listening: &'a Arc<Listening>,
+    pub listening_rev: u64,
     /// The file the library is reading, while it re-reads the folders.
     pub scanning: Option<&'a str>,
 }
@@ -57,8 +61,29 @@ pub struct Room {
     pub bg: Color,
     /// The isle is grown over the whole stage.
     pub expanded: bool,
+    /// Hidden behind an expanded or floating isle.
+    pub hidden: bool,
     /// The isle these are for: what it opens, opens beside it.
     pub id: IsleId,
+}
+
+#[inline]
+pub(super) fn color_bits(c: Color) -> [u32; 4] {
+    [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]
+}
+
+pub(super) struct ArcPtrEq<T>(pub Arc<T>);
+
+impl<T> Clone for ArcPtrEq<T> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<T> PartialEq for ArcPtrEq<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 type Body = BoxedView<StageState, StageMsg>;

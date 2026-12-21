@@ -1,7 +1,7 @@
 use mtk::{
     AlignItems, BoxShadow, Color, Edges, JustifyContent, ObjectFit, Overflow, PositionStrategy,
     Size, Style, TextStyle, TransitionProperty,
-    animation::Curve,
+    animation::{Curve, Keyframes},
     text_property::{Alignment, FontWeight},
     ui::{
         BoxedViewExt, EventKind, View, ViewEventExt, ViewStyleExt,
@@ -80,7 +80,26 @@ pub(super) fn body(room: Room, stage: &StageState, data: &StageData) -> Body {
                     .justify_content(JustifyContent::Center),
             ),
             container((lyrics::lines(lyrics_room, stage, data),))
-                .style(Style::new().width(Size::Fill).height(Size::Fill)),
+                .style(Style::new().width(Size::Fill).height(Size::Fill))
+                .animate_keyframes(
+                    Keyframes::new()
+                        .keyframe(
+                            0.0,
+                            Style::new()
+                                .width(Size::Fill)
+                                .height(Size::Fill)
+                                .opacity(0.),
+                        )
+                        .keyframe(
+                            1.0,
+                            Style::new()
+                                .width(Size::Fill)
+                                .height(Size::Fill)
+                                .opacity(1.),
+                        )
+                        .duration_ms(260.)
+                        .curve(Curve::ease_out()),
+                ),
         ))
         .style(Style::new().width(Size::Fill).height(Size::Fill).gap(48.))
         .boxed();
