@@ -155,12 +155,12 @@ where
                     let meta_listener = metadata
                         .add_listener_local()
                         .property(move |_subject, key, _type, value| {
-                            if key == Some("default.audio.sink") {
-                                if let Some(name) = value.and_then(extract_sink_name) {
-                                    let mut st = state_meta.borrow_mut();
-                                    st.default_sink_name = Some(name);
-                                    emit_active(&mut st, &handle_meta);
-                                }
+                            if key == Some("default.audio.sink")
+                                && let Some(name) = value.and_then(extract_sink_name)
+                            {
+                                let mut st = state_meta.borrow_mut();
+                                st.default_sink_name = Some(name);
+                                emit_active(&mut st, &handle_meta);
                             }
                             0
                         })
