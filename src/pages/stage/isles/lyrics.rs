@@ -9,6 +9,7 @@ use mtk::{
         BoxedViewExt, EventKind, View, ViewEventExt, ViewStyleExt,
         keyed::{keyed, keyed_sequence},
         memoize::memoize,
+        scope,
         widgets::{column, container, row, scroll_view, spacer, text},
     },
 };
@@ -23,7 +24,7 @@ use crate::{
         track::Id,
     },
     pages::{
-        player::{FLIGHT, PlayerUiMsg},
+        player::{FLIGHT, PlayerUiMsg, progress},
         stage::{LyricMotion, MOVE_MS, StageMsg, StageState, layout::IsleId},
     },
 };
@@ -55,12 +56,9 @@ pub(super) fn body(room: Room, state: &StageState, data: &StageData) -> Body {
     let np = data.now_playing().filter(|_| room.expanded);
     let header = np.map(|np| {
         let fg = room.fg;
-        let elapsed = data.player.scrub.unwrap_or(data.player.elapsed);
-        let done = if np.duration.is_zero() {
-            0.
-        } else {
-            (elapsed.as_secs_f32() / np.duration.as_secs_f32()).clamp(0., 1.)
-        };
+        let elapsed = data.player.elapsed.clone();
+        let scrub = data.player.scrub.clone();
+        let duration = np.duration;
         let byline = match &np.album {
             Some(album) => format!("{} · {album}", np.artists),
             None => np.artists.clone(),
@@ -76,15 +74,18 @@ pub(super) fn body(room: Room, state: &StageState, data: &StageData) -> Body {
                 FontWeight::MEDIUM,
                 fg.with_alpha(170),
             ))),
-            container((spacer().style(
-                Style::new()
-                    .width(Size::percent(done))
-                    .height(Size::Fill)
-                    .corner_radius(1.)
-                    .bg_color(fg.with_alpha(220))
-                    // The player reports every 500 ms: in between, it glides.
-                    .transition(TransitionProperty::Width, 500., Curve::linear()),
-            ),))
+            container((scope(move || {
+                let at = scrub.get().unwrap_or(elapsed.get());
+                spacer().style(
+                    Style::new()
+                        .width(Size::percent(progress(at, duration)))
+                        .height(Size::Fill)
+                        .corner_radius(1.)
+                        .bg_color(fg.with_alpha(220))
+                        // The player reports every 500 ms: in between, it glides.
+                        .transition(TransitionProperty::Width, 500., Curve::linear()),
+                )
+            }),))
             .style(
                 Style::new()
                     .width(Size::Fill)

@@ -147,7 +147,7 @@ fn hear(state: &mut Supervisor) {
     if let Some(played) = Heard::hear(
         &mut state.heard,
         song,
-        state.player.elapsed,
+        state.player.elapsed.get_untracked(),
         playing,
         length,
     ) {
@@ -348,11 +348,29 @@ fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
     }
     if let AppMsg::Player(_) | AppMsg::PlayerUi(PlayerUiMsg::Seek(_)) = msg {
         // A new state (play, pause, seek, another track) moves the
-        // lyrics' timer; a tick only corrects the line.
-        let replan = !matches!(msg, AppMsg::Player(PlayerMsg::Tick(_)));
+        // lyrics' timer; a tick, or a state that only answers a volume
+        // change, just corrects the line.
+        let tick = match &msg {
+            AppMsg::Player(PlayerMsg::Tick(_)) => true,
+            AppMsg::Player(PlayerMsg::State(new)) => state.player.is_echo(new, position(state)),
+            _ => false,
+        };
+        let before = shown_by_tick(state);
         apply(state, msg);
         state.reported_at = Instant::now();
-        return sync_lyrics(state, replan);
+        let next_line = sync_lyrics(state, !tick);
+        // Most ticks only move the position, which its scopes follow.
+        if tick && shown_by_tick(state) == before {
+            return Some(next_line.unwrap_or_default().with_recompose_only());
+        }
+        return next_line;
+    }
+    // Only signals change.
+    if let AppMsg::PlayerUi(PlayerUiMsg::Scrub(_) | PlayerUiMsg::SetVolume(_))
+    | AppMsg::Platform(PlatformMessage::SetVolume(_)) = msg
+    {
+        apply(state, msg);
+        return Some(Command::recompose_only());
     }
     if let AppMsg::Escape = msg {
         if state.current_page == Page::Stage && state.stage.can_dismiss() {
@@ -364,6 +382,12 @@ fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
     None
 }
 
+/// What a tick can change besides the position: the views read these from the
+/// state, so a change needs them all rebuilt.
+fn shown_by_tick(state: &Supervisor) -> (u64, Option<Id>, Option<usize>) {
+    (state.listening_rev, state.lyrics_song, state.lyric_line)
+}
+
 /// Where the track is now: its last reported position, plus the time since
 /// while it plays.
 fn position(state: &Supervisor) -> Duration {
@@ -372,7 +396,7 @@ fn position(state: &Supervisor) -> Duration {
     } else {
         Duration::ZERO
     };
-    state.player.elapsed + since
+    state.player.elapsed.get_untracked() + since
 }
 
 /// Loads the lyrics of a new track, sets the line being sung, and sets a
@@ -501,16 +525,24 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
             PlayerMsg::Tick(duration) => {
                 let _ = state.platform_sx.send(PlatformCommand::Tick(duration));
                 state.progress = duration;
-                state.player.elapsed = duration;
+                state.player.elapsed.set(duration);
                 hear(state);
             }
-            PlayerMsg::State(snapshot) => {
+            PlayerMsg::State(mut snapshot) => {
                 let _ = state
                     .platform_sx
                     .send(PlatformCommand::State(snapshot.clone()));
 
                 state.progress = snapshot.elapsed;
-                state.player.elapsed = snapshot.elapsed;
+                state.player.elapsed.set(snapshot.elapsed);
+                state.player.volume.set(snapshot.volume);
+                // The player lists the queue anew each time: the same list
+                // stays the same `Arc`, which the Queue isle's key compares.
+                if let Some(old) = &state.player.snapshot
+                    && old.up_next == snapshot.up_next
+                {
+                    snapshot.up_next = old.up_next.clone();
+                }
                 state.player.snapshot = Some(snapshot);
                 hear(state);
             }
@@ -539,21 +571,22 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 PlayerUiMsg::Next => send(GlobalPlayerCmd::Next),
                 PlayerUiMsg::Previous => send(GlobalPlayerCmd::Previous),
                 PlayerUiMsg::Scrub(secs) => {
-                    state.player.scrub = Some(Duration::from_secs_f32(secs.max(0.0)));
+                    state
+                        .player
+                        .scrub
+                        .set(Some(Duration::from_secs_f32(secs.max(0.0))));
                 }
                 PlayerUiMsg::Seek(secs) => {
                     let position = Duration::from_secs_f32(secs.max(0.0));
                     send(GlobalPlayerCmd::Seek(position));
                     // Move the timeline now rather than on the next tick.
-                    state.player.elapsed = position;
-                    state.player.scrub = None;
+                    state.player.elapsed.set(position);
+                    state.player.scrub.set(None);
                 }
                 PlayerUiMsg::MiniHover(hovered) => state.player.mini_hover = hovered,
                 PlayerUiMsg::SetVolume(volume) => {
                     send(GlobalPlayerCmd::SetVolume(volume));
-                    if let Some(snapshot) = state.player.snapshot.as_mut() {
-                        snapshot.volume = volume;
-                    }
+                    state.player.volume.set(volume);
                 }
                 PlayerUiMsg::PlayQueued(queue_id, kind) => {
                     send(GlobalPlayerCmd::PlayQueued { queue_id, kind })
@@ -586,9 +619,7 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 PlatformMessage::Seek(position) => send(GlobalPlayerCmd::Seek(position)),
                 PlatformMessage::SetVolume(volume) => {
                     send(GlobalPlayerCmd::SetVolume(volume));
-                    if let Some(snapshot) = state.player.snapshot.as_mut() {
-                        snapshot.volume = volume;
-                    }
+                    state.player.volume.set(volume);
                 }
                 PlatformMessage::Shuffle(shuffle_enabled) => {
                     send(GlobalPlayerCmd::SetShuffle(shuffle_enabled))

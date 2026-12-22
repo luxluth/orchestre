@@ -9,8 +9,9 @@ use mtk::{
     rgba, router, switch,
     text_property::{Alignment, FontWeight},
     ui::{
-        EventKind, View, ViewEventExt,
+        EventKind, Signal, View, ViewEventExt,
         morph::morphable,
+        scope, signal,
         widgets::{async_image, container, row, spacer, svg, text},
     },
 };
@@ -22,18 +23,35 @@ use crate::{
     pages::Theme,
 };
 
-#[derive(Lens, Clone, Debug, Default)]
+#[derive(Lens, Clone, Debug)]
 pub struct PlayerState {
     /// Last state reported by the player thread.
     pub snapshot: Option<PlayerSnapshot>,
-    /// Position in the current track, refreshed by the player's ticks.
-    pub elapsed: Duration,
+    /// Position in the current track, refreshed by the player's ticks. Views
+    /// read it in a `scope`, the only part of them a tick then updates.
+    pub elapsed: Signal<Duration>,
     /// Position under the pointer while the timeline is dragged.
-    pub scrub: Option<Duration>,
+    pub scrub: Signal<Option<Duration>>,
+    /// How loud the player is, from 0 to 1: read this rather than the
+    /// snapshot's, which is only as recent as the player's last report.
+    pub volume: Signal<f32>,
     /// The pointer is over the mini player, which shows its buttons.
     pub mini_hover: bool,
     /// Off, the player keeps [`FIXED_ACCENT`] whatever cover plays.
     pub accent_fixed: bool,
+}
+
+impl Default for PlayerState {
+    fn default() -> Self {
+        PlayerState {
+            snapshot: None,
+            elapsed: Signal::default(),
+            scrub: Signal::default(),
+            volume: signal(1.),
+            mini_hover: false,
+            accent_fixed: false,
+        }
+    }
 }
 
 /// The accent when it does not follow the cover, or the cover has no color.
@@ -62,6 +80,22 @@ impl PlayerState {
         self.snapshot
             .as_ref()
             .is_some_and(|s| s.is_playing && !s.is_paused)
+    }
+
+    /// Whether `new` tells nothing the views read from the snapshot, with the
+    /// track now at `at`: the player's answer to a volume change. A jump in
+    /// the position is news: it moves the lyrics.
+    pub fn is_echo(&self, new: &PlayerSnapshot, at: Duration) -> bool {
+        const DRIFT: Duration = Duration::from_millis(100);
+        self.snapshot.as_ref().is_some_and(|old| {
+            new.elapsed.abs_diff(at) < DRIFT
+                && *old
+                    == PlayerSnapshot {
+                        elapsed: old.elapsed,
+                        volume: old.volume,
+                        ..new.clone()
+                    }
+        })
     }
 }
 
@@ -156,11 +190,12 @@ pub fn now_playing(state: &PlayerState, orchestra: &Orchestra) -> Option<NowPlay
     })
 }
 
-pub fn progress(state: &PlayerState, np: &NowPlaying) -> f32 {
-    if np.duration.is_zero() {
+/// How much of a track this long is behind `at`, from 0 to 1.
+pub fn progress(at: Duration, duration: Duration) -> f32 {
+    if duration.is_zero() {
         0.0
     } else {
-        (state.elapsed.as_secs_f32() / np.duration.as_secs_f32()).clamp(0.0, 1.0)
+        (at.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0)
     }
 }
 
@@ -340,13 +375,17 @@ fn mini(
 
     // Played part of the song, as a faint wash behind the content, clipped
     // to the pill's rounded ends.
+    let elapsed = state.elapsed.clone();
+    let duration = np.duration;
     let played = reveal(
-        container((spacer().style(
-            Style::new()
-                .width(Size::percent(progress(state, &np)))
-                .height(Size::percent(1.))
-                .bg_color(theme.played_wash()),
-        ),))
+        container((scope(move || {
+            spacer().style(
+                Style::new()
+                    .width(Size::percent(progress(elapsed.get(), duration)))
+                    .height(Size::percent(1.))
+                    .bg_color(theme.played_wash()),
+            )
+        }),))
         .style(
             Style::new()
                 .width(Size::percent(1.))
@@ -506,6 +545,40 @@ pub fn under_white(color: Color) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_echo_changes_only_the_volume() {
+        let at = Duration::from_secs(30);
+        let old = PlayerSnapshot {
+            song_id: Some(Id::Unresolved),
+            is_playing: true,
+            is_paused: false,
+            elapsed: at,
+            volume: 0.5,
+            is_shuffled: false,
+            loop_mode: Default::default(),
+            up_next: Arc::default(),
+        };
+        let mut state = PlayerState::default();
+        assert!(!state.is_echo(&old, at));
+        state.snapshot = Some(old.clone());
+
+        let now = at + Duration::from_millis(400);
+        let echo = PlayerSnapshot {
+            elapsed: now,
+            volume: 0.8,
+            up_next: Arc::default(),
+            ..old
+        };
+        assert!(state.is_echo(&echo, now));
+        // A seek, then a pause.
+        assert!(!state.is_echo(&echo, now + Duration::from_secs(5)));
+        let paused = PlayerSnapshot {
+            is_paused: true,
+            ..echo
+        };
+        assert!(!state.is_echo(&paused, now));
+    }
 
     #[test]
     fn white_reads_on_every_cover_color() {

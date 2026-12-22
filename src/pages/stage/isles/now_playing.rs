@@ -1,27 +1,32 @@
+use std::time::Duration;
+
 use mtk::{
     AlignItems, BoxShadow, Color, Edges, JustifyContent, ObjectFit, Overflow, PositionStrategy,
     Size, Style, TextStyle, TransitionProperty,
     animation::{Curve, Keyframes},
     text_property::{Alignment, FontWeight},
     ui::{
-        BoxedViewExt, EventKind, View, ViewEventExt, ViewStyleExt,
+        BoxedViewExt, EventKind, View, ViewEventExt, ViewStyleExt, derived,
+        memoize::memoize,
+        scope,
         widgets::{async_image, column, container, row, spacer, text},
     },
 };
 
 use super::{
-    Body, Room, StageData,
+    Body, Room, StageData, color_bits,
     common::{artist_links, glyph, line, link, links, note, player, style_text},
     lyrics,
 };
 use crate::{
     fonts::Font::Iosevka,
     icons,
-    orchestra::{Orchestra, audio::LoopMode},
+    orchestra::{Orchestra, audio::LoopMode, track::Id},
     pages::{
         TimeFormat,
         player::{
-            FLIGHT, NowPlaying, PlayerState, PlayerUiMsg, play_pause_icon, progress, volume_icon,
+            FLIGHT, NowPlaying, PlayerState, PlayerUiMsg, now_playing, play_pause_icon, progress,
+            volume_icon,
         },
         stage::{IsleKind, StageMsg, StageState, layout::IsleId},
     },
@@ -31,77 +36,151 @@ use crate::{
 const TIMELINE_H: f32 = 22.;
 const CONTROLS_H: f32 = 40.;
 
+/// What the isle shows, but for the position: the timeline follows that on
+/// its own.
+#[derive(Clone, PartialEq)]
+struct NowPlayingKey {
+    song: Option<Id>,
+    library_rev: u64,
+    accent_fixed: bool,
+    playing: bool,
+    shuffled: bool,
+    looping: LoopMode,
+    liked: bool,
+    room_w: u32,
+    room_h: u32,
+    fg: [u32; 4],
+    expanded: bool,
+    beside_lyrics: bool,
+    id: IsleId,
+}
+
 /// Cover, credits, timeline and controls. Beside the cover when the isle is
 /// wide, under it otherwise; without it when there is no room for one.
 /// Grown over the stage with lyrics to show, it is the full player: the
 /// track in a column, the lyrics beside it.
 pub(super) fn body(room: Room, stage: &StageState, data: &StageData) -> Body {
-    let Some(np) = data.now_playing() else {
+    let beside_lyrics = room.expanded && data.lyrics.is_some() && data.now_playing().is_some();
+    let song = data.player.song_id();
+    let snapshot = data.player.snapshot.as_ref();
+    let liked = song.is_some_and(|song| data.listening.liked(&song));
+    let key = NowPlayingKey {
+        song,
+        library_rev: data.library_rev,
+        accent_fixed: data.player.accent_fixed,
+        playing: data.player.is_playing(),
+        shuffled: snapshot.is_some_and(|s| s.is_shuffled),
+        looping: snapshot.map_or(LoopMode::Off, |s| s.loop_mode),
+        liked,
+        room_w: room.w.to_bits(),
+        room_h: room.h.to_bits(),
+        fg: color_bits(room.fg),
+        expanded: room.expanded,
+        beside_lyrics,
+        id: room.id,
+    };
+    let state = data.player.clone();
+    let orchestra = data.orchestra.clone();
+    let track = memoize(key, move |_| {
+        track(room, &state, &orchestra, liked, beside_lyrics)
+    });
+    if !beside_lyrics {
+        return track.boxed();
+    }
+
+    let lyrics_room = Room {
+        w: room.w - beside_width(room) - 48.,
+        ..room
+    };
+    row((
+        track,
+        // Out of the memoized part: the lyrics have a key of their own.
+        container((lyrics::lines(lyrics_room, stage, data),))
+            .style(Style::new().width(Size::Fill).height(Size::Fill))
+            .animate_keyframes(
+                Keyframes::new()
+                    .keyframe(
+                        0.0,
+                        Style::new()
+                            .width(Size::Fill)
+                            .height(Size::Fill)
+                            .opacity(0.),
+                    )
+                    .keyframe(
+                        1.0,
+                        Style::new()
+                            .width(Size::Fill)
+                            .height(Size::Fill)
+                            .opacity(1.),
+                    )
+                    .duration_ms(260.)
+                    .curve(Curve::ease_out()),
+            ),
+    ))
+    .style(Style::new().width(Size::Fill).height(Size::Fill).gap(48.))
+    .boxed()
+}
+
+fn title_size(room: Room) -> f32 {
+    if room.expanded {
+        30.
+    } else {
+        (room.w / 20.).clamp(15., 20.)
+    }
+}
+
+/// The height of all that goes under the cover.
+fn info_height(room: Room) -> f32 {
+    let title = title_size(room);
+    let credits_h = title * 1.25 + title * 0.68 * 1.3 + 16. + 6.;
+    credits_h + 10. + TIMELINE_H + 4. + CONTROLS_H
+}
+
+/// The width of the track's column when the lyrics are beside it.
+fn beside_width(room: Room) -> f32 {
+    (room.h - info_height(room) - 20.).min(room.w * 0.4).max(0.)
+}
+
+/// The isle without the lyrics, which `beside_lyrics` leaves room for.
+fn track(
+    room: Room,
+    state: &PlayerState,
+    orchestra: &Orchestra,
+    liked: bool,
+    beside_lyrics: bool,
+) -> Body {
+    let Some(np) = now_playing(state, orchestra) else {
         return note(
             "Nothing playing",
             Some("Pick something in Albums or Tracks"),
             room.fg,
         );
     };
-    let state = data.player;
     let Room {
         w, h, fg, expanded, ..
     } = room;
-    let title = if expanded {
-        30.
-    } else {
-        (w / 20.).clamp(15., 20.)
-    };
-    let credits_h = title * 1.25 + title * 0.68 * 1.3 + 16. + 6.;
-    let info_h = credits_h + 10. + TIMELINE_H + 4. + CONTROLS_H;
+    let title = title_size(room);
+    let info_h = info_height(room);
 
-    if expanded && data.lyrics.is_some() {
-        let col = (h - info_h - 20.).min(w * 0.4).max(0.);
-        let lyrics_room = Room {
-            w: w - col - 48.,
-            ..room
-        };
-        return row((
+    if beside_lyrics {
+        let col = beside_width(room);
+        return column((
+            cover(&np, col),
             column((
-                cover(&np, col),
-                column((
-                    credits(&np, fg, title, room.id, data.orchestra),
-                    timeline(state, &np, fg),
-                    controls(state, fg, data, col),
-                ))
-                .style(Style::new().width(Size::Fill).gap(4.)),
+                credits(&np, fg, title, room.id, orchestra),
+                timeline(state, np.duration, fg),
+                controls(state, fg, liked, col),
             ))
-            .style(
-                Style::new()
-                    .width(Size::px(col))
-                    .height(Size::Fill)
-                    .flex_shrink(0.)
-                    .gap(20.)
-                    .justify_content(JustifyContent::Center),
-            ),
-            container((lyrics::lines(lyrics_room, stage, data),))
-                .style(Style::new().width(Size::Fill).height(Size::Fill))
-                .animate_keyframes(
-                    Keyframes::new()
-                        .keyframe(
-                            0.0,
-                            Style::new()
-                                .width(Size::Fill)
-                                .height(Size::Fill)
-                                .opacity(0.),
-                        )
-                        .keyframe(
-                            1.0,
-                            Style::new()
-                                .width(Size::Fill)
-                                .height(Size::Fill)
-                                .opacity(1.),
-                        )
-                        .duration_ms(260.)
-                        .curve(Curve::ease_out()),
-                ),
+            .style(Style::new().width(Size::Fill).gap(4.)),
         ))
-        .style(Style::new().width(Size::Fill).height(Size::Fill).gap(48.))
+        .style(
+            Style::new()
+                .width(Size::px(col))
+                .height(Size::Fill)
+                .flex_shrink(0.)
+                .gap(20.)
+                .justify_content(JustifyContent::Center),
+        )
         .boxed();
     }
 
@@ -112,9 +191,9 @@ pub(super) fn body(room: Room, stage: &StageState, data: &StageData) -> Body {
         return container((column((
             cover(&np, side),
             column((
-                credits(&np, fg, title, room.id, data.orchestra),
-                timeline(state, &np, fg),
-                controls(state, fg, data, side),
+                credits(&np, fg, title, room.id, orchestra),
+                timeline(state, np.duration, fg),
+                controls(state, fg, liked, side),
             ))
             .style(Style::new().width(Size::Fill).gap(4.)),
         ))
@@ -134,10 +213,10 @@ pub(super) fn body(room: Room, stage: &StageState, data: &StageData) -> Body {
         return row((
             cover(&np, side),
             column((
-                credits(&np, fg, title, room.id, data.orchestra),
+                credits(&np, fg, title, room.id, orchestra),
                 spacer().style(Style::new().height(Size::Fill)),
-                timeline(state, &np, fg),
-                controls(state, fg, data, w - side - 18.),
+                timeline(state, np.duration, fg),
+                controls(state, fg, liked, w - side - 18.),
             ))
             .style(Style::new().width(Size::Fill).height(Size::Fill)),
         ))
@@ -158,9 +237,9 @@ pub(super) fn body(room: Room, stage: &StageState, data: &StageData) -> Body {
     column((
         art,
         column((
-            credits(&np, fg, title, room.id, data.orchestra),
-            timeline(state, &np, fg),
-            controls(state, fg, data, w),
+            credits(&np, fg, title, room.id, orchestra),
+            timeline(state, np.duration, fg),
+            controls(state, fg, liked, w),
         ))
         .style(Style::new().width(Size::Fill).gap(4.).flex_shrink(0.)),
     ))
@@ -180,14 +259,21 @@ pub fn volume(
     player_state: &PlayerState,
     fg: Color,
 ) -> impl View<StageState, Message = StageMsg> + use<> {
-    let volume = player_state.snapshot.as_ref().map_or(1.0, |s| s.volume);
+    let volume = player_state.volume.clone();
+    // Derived, so that the speaker is drawn again only when its waves change.
+    let icon = derived({
+        let volume = volume.clone();
+        move || volume_icon(volume.get())
+    });
     row((
-        glyph(volume_icon(volume), fg.with_alpha(170), 15., true),
-        container((scrubber(volume)
-            .thickness(4., 7.)
-            .colors(fg.with_alpha(200), fg.with_alpha(40))
-            .on_scrub(|v| player(PlayerUiMsg::SetVolume(v)))
-            .on_seek(|v| player(PlayerUiMsg::SetVolume(v))),))
+        scope(move || glyph(icon.get(), fg.with_alpha(170), 15., true)),
+        container((scope(move || {
+            scrubber(volume.get())
+                .thickness(4., 7.)
+                .colors(fg.with_alpha(200), fg.with_alpha(40))
+                .on_scrub(|v| player(PlayerUiMsg::SetVolume(v)))
+                .on_seek(|v| player(PlayerUiMsg::SetVolume(v)))
+        }),))
         .style(Style::new().width(Size::px(84.))),
     ))
     .style(
@@ -216,13 +302,15 @@ fn control(
         .on_event(EventKind::Click, move |_| Some(player(msg.clone())))
 }
 
+/// Where the track is, to drag or click. The only part of the isle to follow
+/// the position.
 fn timeline(
     state: &PlayerState,
-    np: &NowPlaying,
+    duration: Duration,
     fg: Color,
 ) -> impl View<StageState, Message = StageMsg> + use<> {
-    let total = np.duration.as_secs_f32().max(1.0);
-    let time = |label: String, alignment: Alignment| {
+    let total = duration.as_secs_f32().max(1.0);
+    let time = move |label: String, alignment: Alignment| {
         text(&label).style(
             Style::new()
                 .width(Size::px(40.))
@@ -236,32 +324,37 @@ fn timeline(
                 ),
         )
     };
-    let at = state.scrub.unwrap_or(state.elapsed);
-    let left = np.duration.saturating_sub(at);
-    row((
-        time(
-            at.format_into_2_digit_seconds_multiple_part(),
-            Alignment::Start,
-        ),
-        scrubber(progress(state, np))
-            .thickness(5., 8.)
-            .colors(fg, fg.with_alpha(40))
-            .on_scrub(move |at| player(PlayerUiMsg::Scrub(at * total)))
-            .on_seek(move |at| player(PlayerUiMsg::Seek(at * total))),
-        // Time left rather than the length: what you glance at.
-        time(
-            format!("-{}", left.format_into_2_digit_seconds_multiple_part()),
-            Alignment::End,
-        ),
-    ))
-    .style(
-        Style::new()
-            .width(Size::Fill)
-            .height(Size::px(TIMELINE_H))
-            .flex_shrink(0.)
-            .gap(8.)
-            .align_items(AlignItems::Center),
-    )
+    let elapsed = state.elapsed.clone();
+    let scrub = state.scrub.clone();
+    scope(move || {
+        let elapsed = elapsed.get();
+        let at = scrub.get().unwrap_or(elapsed);
+        let left = duration.saturating_sub(at);
+        row((
+            time(
+                at.format_into_2_digit_seconds_multiple_part(),
+                Alignment::Start,
+            ),
+            scrubber(progress(elapsed, duration))
+                .thickness(5., 8.)
+                .colors(fg, fg.with_alpha(40))
+                .on_scrub(move |at| player(PlayerUiMsg::Scrub(at * total)))
+                .on_seek(move |at| player(PlayerUiMsg::Seek(at * total))),
+            // Time left rather than the length: what you glance at.
+            time(
+                format!("-{}", left.format_into_2_digit_seconds_multiple_part()),
+                Alignment::End,
+            ),
+        ))
+        .style(
+            Style::new()
+                .width(Size::Fill)
+                .height(Size::px(TIMELINE_H))
+                .flex_shrink(0.)
+                .gap(8.)
+                .align_items(AlignItems::Center),
+        )
+    })
 }
 
 /// The transport, centred, and the heart on the left. Where the width is
@@ -270,7 +363,7 @@ fn timeline(
 fn controls(
     state: &PlayerState,
     fg: Color,
-    data: &StageData,
+    liked: bool,
     width: f32,
 ) -> impl View<StageState, Message = StageMsg> + use<> {
     // The transport's icons, and the heart's room on either side of it.
@@ -321,7 +414,6 @@ fn controls(
     .style(Style::new().gap(gap).align_items(AlignItems::Center));
 
     let heart = state.song_id().map(|song| {
-        let liked = data.listening.liked(&song);
         let style = if inline {
             Style::new()
         } else {
