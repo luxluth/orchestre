@@ -257,6 +257,18 @@ impl MusicPlayer {
                         self.seek(at);
                     }
                     self.saved = Some(session.unwrap_or_else(|| self.session()));
+                } else if self.forget_missing() {
+                    let paused = self.is_paused();
+                    match self.peek_next(false) {
+                        Some(next) => {
+                            self.advance(next, false);
+                            self.start_current();
+                            if paused {
+                                self.pause();
+                            }
+                        }
+                        None => self.stop(),
+                    }
                 }
             }
             GlobalPlayerCmd::Enqueue(song_id) => {
@@ -438,19 +450,8 @@ impl MusicPlayer {
                 moved.push(None);
             }
         }
-        let cursor = session.cursor as usize;
-        let mut kept_cursor = false;
-        for (pos, &old) in session.order.iter().enumerate() {
-            if let Some(Some(new)) = moved.get(old as usize) {
-                if pos == cursor {
-                    kept_cursor = true;
-                    self.cursor = self.order.len();
-                } else if pos < cursor {
-                    self.cursor = self.order.len() + 1;
-                }
-                self.order.push(*new);
-            }
-        }
+        let order = session.order.iter().map(|&i| i as usize);
+        let mut kept_cursor = self.set_order(order, session.cursor as usize, &moved);
         // A play order that does not cover the queue is from a damaged file:
         // fall back to the queue's own order.
         if self.order.len() != self.playback_queue.len() {
@@ -495,6 +496,65 @@ impl MusicPlayer {
             token: 0,
         });
         Some(Duration::from_millis(current.elapsed_ms))
+    }
+
+    /// Leaves the tracks no longer in the library out of the queues and the
+    /// history, as [`Self::restore`] does. Returns whether the current track is
+    /// one of them, for the caller to move on from it.
+    fn forget_missing(&mut self) -> bool {
+        let Some(orch) = self.orchestra.clone() else {
+            return false;
+        };
+        let known = |item: &QueueItem| orch.collection.songs.contains_key(&item.song_id);
+
+        let mut kept = 0;
+        let moved: Vec<Option<usize>> = self
+            .playback_queue
+            .iter()
+            .map(|item| {
+                known(item).then(|| {
+                    kept += 1;
+                    kept - 1
+                })
+            })
+            .collect();
+        let order = std::mem::take(&mut self.order);
+        let kept_cursor = self.set_order(order.into_iter(), self.cursor, &moved);
+        self.cursor_played &= kept_cursor;
+        self.playback_queue.retain(known);
+        self.override_queue.retain(known);
+        self.history.retain(known);
+
+        self.playing_song
+            .as_ref()
+            .is_some_and(|ps| !orch.collection.songs.contains_key(&ps.song_id))
+    }
+
+    /// Sets the play order to `order`, whose queue positions became those in
+    /// `moved`, or none for the tracks gone. The cursor stays on the track it
+    /// was on, or goes to the one after it. Returns whether that track is still
+    /// there.
+    fn set_order(
+        &mut self,
+        order: impl Iterator<Item = usize>,
+        cursor: usize,
+        moved: &[Option<usize>],
+    ) -> bool {
+        self.order.clear();
+        self.cursor = 0;
+        let mut kept_cursor = false;
+        for (pos, old) in order.enumerate() {
+            if let Some(&Some(new)) = moved.get(old) {
+                if pos == cursor {
+                    kept_cursor = true;
+                    self.cursor = self.order.len();
+                } else if pos < cursor {
+                    self.cursor = self.order.len() + 1;
+                }
+                self.order.push(new);
+            }
+        }
+        kept_cursor
     }
 
     /// Appends a track to the end of the playback queue
@@ -1129,6 +1189,53 @@ mod tests {
         assert_eq!(back.override_queue[0].song_id, ids[3]);
         assert_eq!(go(&mut back, false), Some(ids[3])); // play next first
         assert_eq!(go(&mut back, false), Some(ids[2]));
+    }
+
+    /// The library after a rescan that did not find `gone`.
+    fn rescan_without(player: &mut MusicPlayer, gone: &[Id]) -> bool {
+        let mut orchestra = Orchestra::new();
+        orchestra.collection = player.orchestra.as_ref().unwrap().collection.clone();
+        for id in gone {
+            orchestra.collection.songs.remove(id);
+        }
+        player.orchestra = Some(Arc::new(orchestra));
+        player.forget_missing()
+    }
+
+    fn coming(player: &MusicPlayer) -> Vec<Id> {
+        let queue = player.snapshot().up_next;
+        queue.iter().map(|(item, _)| item.song_id).collect()
+    }
+
+    #[test]
+    fn a_rescan_takes_the_tracks_gone_out_of_the_queue() {
+        let (mut p, ids) = player_with(&["a", "b", "c", "d", "e"]);
+        p.order = vec![4, 0, 2, 1, 3]; // shuffled: e, a, c, b, d
+        start(&mut p);
+        go(&mut p, false);
+        go(&mut p, false); // on "c"
+        p.enqueue_next(ids[1]);
+        p.enqueue_next(ids[3]);
+
+        assert!(!rescan_without(&mut p, &[ids[4], ids[1]]));
+        assert_eq!(coming(&p), [ids[3], ids[3]], "play next, then the queue");
+        assert_eq!(p.playback_queue[p.order[p.cursor]].song_id, ids[2]);
+        assert_eq!(p.history.len(), 1, "only \"a\" is left of it");
+        assert_eq!(p.playing_song.as_ref().unwrap().song_id, ids[2]);
+    }
+
+    #[test]
+    fn a_rescan_without_the_current_track_goes_on_to_the_next() {
+        let (mut p, ids) = player_with(&["a", "b", "c"]);
+        start(&mut p);
+        go(&mut p, false); // on "b"
+        assert!(rescan_without(&mut p, &[ids[1]]));
+        assert_eq!(go(&mut p, false), Some(ids[2]));
+
+        // It was the last one: nothing comes next.
+        assert!(rescan_without(&mut p, &[ids[2]]));
+        assert_eq!(go(&mut p, false), None);
+        assert_eq!(coming(&p), []);
     }
 
     #[test]
