@@ -13,8 +13,8 @@ mod saved;
 pub mod settings;
 
 use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
+    collections::HashMap,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -25,9 +25,10 @@ use mtk::{
     rgba,
     text_property::FontWeight,
     ui::{
-        DragPhase, EventKind, Motion, Signal, View, ViewAdaptExt, ViewEventExt, ViewStyleExt,
+        Derived, DragPhase, EventKind, Motion, Signal, View, ViewAdaptExt, ViewEventExt,
+        ViewStyleExt, derived,
         keyed::{keyed, keyed_sequence},
-        presence,
+        presence, scope,
         widgets::{
             action_buttons, column, container, input_text, os_draggable, row, spacer, svg, text,
         },
@@ -39,7 +40,7 @@ use self::layout::{COLS, Cells, Column, Gutter, IsleId, Layout, ROWS, Side, Slot
 use crate::{
     fonts::Font::{InterVariable, Iosevka},
     icons,
-    orchestra::track::Id,
+    orchestra::{config::Config, track::Id},
     pages::{
         BANNER, BAR_HEIGHT, Theme,
         player::{FLIGHT, PlayerUiMsg},
@@ -189,19 +190,17 @@ pub struct StageState {
     /// being sung into place.
     /// Each view of the lyrics measures its own lines: the Lyrics isle and
     /// Now playing's lyrics wrap them at different widths.
-    lyric_heights: HashMap<IsleId, (Id, Arc<Vec<f32>>)>,
-    lyric_heights_rev: u64,
+    lyric_heights: Signal<HashMap<IsleId, LineHeights>>,
     /// Lyrics moved by hand with the wheel, while they are. Only the column
     /// holding the lines reads how far: a move leaves the lines as they are.
     pub lyric_reading: Signal<Option<LyricReading>>,
+    /// The song whose lyrics are read by hand.
+    pub reading_song: Derived<Option<Id>>,
     /// When the wheel last moved the lyrics: they follow the song again a
     /// while after.
     pub lyric_turned_at: Option<Instant>,
     /// The touchpad's latest moves, for the glide once the fingers lift.
     lyric_strokes: Vec<(Instant, f32)>,
-    /// Isles whose lines were just measured: they place them at once, the
-    /// spring being for the sung line moving on.
-    lyric_snap: HashSet<IsleId>,
     /// Whether isles spring to their new rectangle. Off for the window's own
     /// resizing, which they follow at once.
     animate: bool,
@@ -222,6 +221,7 @@ impl Default for StageState {
 impl StageState {
     /// A stage holding these isles, laid out so.
     fn with(layout: Layout, isles: Vec<Isle>) -> Self {
+        let lyric_reading: Signal<Option<LyricReading>> = Signal::default();
         StageState {
             next_id: isles.iter().map(|i| i.id.0).max().unwrap_or(0) + 1,
             saved: saved::serialize(&layout, &isles),
@@ -233,12 +233,14 @@ impl StageState {
             origin: (0., 0.),
             resizing: None,
             moving: None,
-            lyric_heights: HashMap::new(),
-            lyric_heights_rev: 0,
-            lyric_reading: Signal::default(),
+            lyric_heights: Signal::default(),
+            reading_song: {
+                let reading = lyric_reading.clone();
+                derived(move || reading.get().map(|r| r.song))
+            },
+            lyric_reading,
             lyric_turned_at: None,
             lyric_strokes: Vec::new(),
-            lyric_snap: HashSet::new(),
             adding: false,
             settings: false,
             query: String::new(),
@@ -384,6 +386,16 @@ pub enum StageMsg {
     Dismiss,
 }
 
+/// How tall an isle draws each lyric line of a song.
+#[derive(Clone, Debug, Default)]
+struct LineHeights {
+    song: Id,
+    heights: Vec<f32>,
+    /// They were just measured: the lines are placed at once, the spring being
+    /// for the sung line moving on.
+    snap: bool,
+}
+
 /// Lyrics read by hand.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LyricReading {
@@ -417,17 +429,22 @@ impl StageState {
     /// The sung line moved on: lyrics spring to it, wherever their lines
     /// were measured.
     pub fn lyric_line_moved(&mut self) {
-        self.lyric_snap.clear();
+        self.lyric_heights.update_if_changed(|isles| {
+            let snapping = isles.values().any(|l| l.snap);
+            isles.values_mut().for_each(|l| l.snap = false);
+            snapping
+        });
     }
 
-    /// The song whose lyrics are read by hand.
-    pub fn reading_song(&self) -> Option<Id> {
-        self.lyric_reading.get_untracked().map(|r| r.song)
-    }
-
-    /// Whether this isle's lyrics take their next place at once.
-    pub fn lyric_snaps(&self, isle: IsleId) -> bool {
-        self.lyric_snap.contains(&isle)
+    /// Whether this lyric line is known to be this tall.
+    fn lyric_height_is(&self, isle: IsleId, song: Id, line: usize, h: f32) -> bool {
+        self.lyric_heights.with_untracked(|isles| {
+            isles
+                .get(&isle)
+                .filter(|l| l.song == song)
+                .and_then(|l| l.heights.get(line))
+                .is_some_and(|known| (known - h).abs() < 0.5)
+        })
     }
 
     fn cell_size(&self) -> (f32, f32) {
@@ -768,31 +785,28 @@ impl StageState {
             }
             StageMsg::LyricsFollow => {
                 self.lyric_reading.set(None);
-                self.lyric_snap.clear();
+                self.lyric_line_moved();
             }
             StageMsg::LyricHeight(isle, song, i, h) => {
-                let slot = self
-                    .lyric_heights
-                    .entry(isle)
-                    .or_insert_with(|| (song, Arc::new(Vec::new())));
-                let mut changed = false;
-                if slot.0 != song {
-                    *slot = (song, Arc::new(Vec::new()));
-                    changed = true;
+                if self.lyric_height_is(isle, song, i, h) {
+                    return;
                 }
-                let heights = Arc::make_mut(&mut slot.1);
-                self.lyric_snap.insert(isle);
-                if heights.len() <= i {
-                    heights.resize(i + 1, 0.);
-                    changed = true;
-                }
-                if (heights[i] - h).abs() >= 0.5 {
-                    heights[i] = h;
-                    changed = true;
-                }
-                if changed {
-                    self.lyric_heights_rev += 1;
-                }
+                self.lyric_heights.update(|isles| {
+                    let lines = isles
+                        .entry(isle)
+                        .and_modify(|l| {
+                            if l.song != song {
+                                l.heights.clear();
+                            }
+                        })
+                        .or_default();
+                    lines.song = song;
+                    lines.snap = true;
+                    if lines.heights.len() <= i {
+                        lines.heights.resize(i + 1, 0.);
+                    }
+                    lines.heights[i] = h;
+                });
             }
             StageMsg::Dismiss => {
                 if let Some(m) = self.moving.take() {
@@ -1278,7 +1292,7 @@ fn top_bar(
     theme: Theme,
 ) -> impl View<StageState, Message = StageMsg> + use<> {
     let fg = theme.fg();
-    let totals = data.library_totals;
+    let library = data.library.clone();
     let add = row((
         icon(icons::PLUS, fg, 14.),
         text("Add").style(Style::new().set_text_style(label(13., FontWeight::MEDIUM, fg))),
@@ -1346,19 +1360,21 @@ fn top_bar(
                         .height(Size::px(21.))
                         .flex_shrink(0.),
                 ),
-            text(totals).style(
-                Style::new().set_text_style(
-                    TextStyle::new()
-                        .font_size(11.)
-                        .font_family(Iosevka.name())
-                        .color(fg.with_alpha(120))
-                        .wrap(false),
-                ),
-            ),
+            scope(move || {
+                text(&library.get().totals).style(
+                    Style::new().set_text_style(
+                        TextStyle::new()
+                            .font_size(11.)
+                            .font_family(Iosevka.name())
+                            .color(fg.with_alpha(120))
+                            .wrap(false),
+                    ),
+                )
+            }),
             spacer().style(Style::new().width(Size::Fill)),
             search,
             spacer().style(Style::new().width(Size::Fill)),
-            isles::volume(data.player, fg),
+            isles::volume(&data.player, fg),
             add,
             gear,
             // RIGHT ACTIONS BUTTONS
@@ -1385,6 +1401,8 @@ fn top_bar(
 pub fn render(
     state: &StageState,
     data: &StageData,
+    config: &Config,
+    scanning: Option<&str>,
     theme: Theme,
 ) -> impl View<StageState, Message = StageMsg> + use<> {
     let fill = || {
@@ -1400,6 +1418,9 @@ pub fn render(
     } else {
         Vec::new()
     };
+    // Each isle in a scope: it follows what its header and its colors show of
+    // the track and the library.
+    let shared = Rc::new((state.clone(), data.clone()));
     let isles = keyed_sequence(state.isles.iter().filter_map(|isle| {
         let c = if state.is_floating(isle.id) && state.size.is_some() {
             Cells {
@@ -1411,7 +1432,11 @@ pub fn render(
         } else {
             cells.iter().find(|(id, _)| *id == isle.id)?.1
         };
-        Some(keyed(isle.id, isle_view(*isle, c, state, data, theme)))
+        let (isle, shared) = (*isle, Rc::clone(&shared));
+        Some(keyed(
+            isle.id,
+            scope(move || isle_view(isle, c, &shared.0, &shared.1, theme)),
+        ))
     }));
 
     // Where the held isle will land, under the isles.
@@ -1467,10 +1492,13 @@ pub fn render(
         .enter(Motion::fade_in().combined(Motion::scale_in(0.96)))
         .exit(Motion::fade_out())
         .duration_ms(160.);
-    let settings = presence(state.settings, settings::panel(data, theme))
-        .enter(Motion::fade_in().combined(Motion::scale_in(0.96)))
-        .exit(Motion::fade_out())
-        .duration_ms(160.);
+    let settings = presence(
+        state.settings,
+        settings::panel(data, config, scanning, theme),
+    )
+    .enter(Motion::fade_in().combined(Motion::scale_in(0.96)))
+    .exit(Motion::fade_out())
+    .duration_ms(160.);
 
     container((
         column((top_bar(state, data, theme), stage)).style(fill()),
@@ -1502,16 +1530,16 @@ mod tests {
             max: 20.,
         };
         let moved = |s: &StageState| s.lyric_reading.get_untracked().map(|r| r.moved);
-        assert_eq!(state.reading_song(), None);
+        assert_eq!(state.reading_song.get(), None);
 
         state.update(wheel(-30.));
-        assert_eq!(state.reading_song(), Some(Id::Unresolved));
+        assert_eq!(state.reading_song.get(), Some(Id::Unresolved));
         assert_eq!(moved(&state), Some(-30.));
         state.update(wheel(-30.));
         assert_eq!(moved(&state), Some(-50.));
 
         state.update(StageMsg::LyricsFollow);
-        assert_eq!(state.reading_song(), None);
+        assert_eq!(state.reading_song.get(), None);
     }
 
     #[test]

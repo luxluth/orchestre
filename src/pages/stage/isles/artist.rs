@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use mtk::{
-    AlignItems, Edges, JustifyContent, Size, Style,
+    AlignItems, Color, Edges, JustifyContent, Size, Style,
     text_property::FontWeight,
     ui::{
         BoxedViewExt, ViewStyleExt,
@@ -12,7 +12,7 @@ use mtk::{
 };
 
 use super::{
-    Body, Room, StageData, color_bits,
+    Body, Room, StageData,
     common::{
         album_art, album_strip, artist_albums, button, heading, line, minutes, note, plays_text,
         plural, scrollbar, small_cover, style_text, track_row,
@@ -28,42 +28,34 @@ use crate::{
     pages::{TimeFormat, stage::StageMsg},
 };
 
-pub(super) fn meta(id: Id, orch: &Orchestra) -> String {
-    orch.get_artist(&id)
+pub(super) fn meta(id: Id, data: &StageData) -> String {
+    let library = data.library.get();
+    library
+        .orchestra
+        .get_artist(&id)
         .map_or(String::new(), |a| a.name.clone())
 }
 
 /// One artist: a monogram and totals, Play and Shuffle, albums by year, and
 /// every track of theirs.
 pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
-    let playing = data.player.song_id();
-    let key = (
-        id,
-        data.library_rev,
-        data.listening_rev,
-        playing,
-        room.w.to_bits(),
-        color_bits(room.fg),
-        room.id,
-    );
-    let orch = data.orchestra.clone();
-    let song_ids = data.songs.clone();
-    let album_ids = data.albums.clone();
-    let listening = data.listening.clone();
-
-    memoize(key, move |_| {
-        let Room { w, fg, .. } = room;
-        let orch = &orch;
+    let data = data.clone();
+    memoize((id, room.w, room.fg, room.id), move |&(id, w, fg, from)| {
+        let playing = data.player.song_id();
+        let library = data.library.get();
+        let listening = data.listening.get();
+        let orch = &library.orchestra;
         let Some(artist) = orch.get_artist(&id) else {
             return note("Artist not found", None, fg);
         };
-        let songs: Vec<&Song> = song_ids
+        let songs: Vec<&Song> = library
+            .songs
             .iter()
             .filter_map(|s| orch.get_song(s))
             .filter(|s| s.artists.contains(&id))
             .collect();
         let ids: Arc<Vec<Id>> = Arc::new(songs.iter().map(|s| s.id).collect());
-        let albums = artist_albums(id, &album_ids, orch);
+        let albums = artist_albums(id, &library.albums, orch);
         let total = songs.iter().map(|s| s.duration).sum();
 
         let initials: String = artist
@@ -174,11 +166,11 @@ pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
                 (!albums.is_empty()).then(|| {
                     column((
                         heading("Albums", fg),
-                        album_strip(&albums, side, room, orch),
+                        album_strip(&albums, side, fg, from, orch),
                     ))
                     .style(Style::new().width(Size::Fill).gap(8.))
                 }),
-                most_played(&songs, room, orch, &listening, playing),
+                most_played(&songs, fg, orch, &listening, playing),
                 column((
                     heading("Tracks", fg),
                     column(tracks).style(Style::new().width(Size::Fill).gap(1.)),
@@ -203,12 +195,11 @@ pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
 /// until something was.
 fn most_played(
     songs: &[&Song],
-    room: Room,
+    fg: Color,
     orch: &Orchestra,
     listening: &Listening,
     playing: Option<Id>,
 ) -> Option<Body> {
-    let Room { fg, .. } = room;
     let mut top: Vec<(&Song, u32)> = songs
         .iter()
         .map(|s| (*s, listening.plays(&s.id)))

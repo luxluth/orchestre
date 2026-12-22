@@ -9,7 +9,7 @@ use mtk::{
     rgba, router, switch,
     text_property::{Alignment, FontWeight},
     ui::{
-        EventKind, Signal, View, ViewEventExt,
+        Derived, EventKind, Signal, View, ViewEventExt, derived,
         morph::morphable,
         scope, signal,
         widgets::{async_image, container, row, spacer, svg, text},
@@ -19,14 +19,24 @@ use mtk::{
 use crate::{
     fonts::Font::InterVariable,
     icons,
-    orchestra::{Orchestra, audio::PlayerSnapshot, track::Id},
+    orchestra::{
+        Orchestra,
+        audio::{LoopMode, PlayerSnapshot, QueueItem, QueueKind},
+        track::Id,
+    },
     pages::Theme,
 };
 
 #[derive(Lens, Clone, Debug)]
 pub struct PlayerState {
-    /// Last state reported by the player thread.
-    pub snapshot: Option<PlayerSnapshot>,
+    /// Last state reported by the player thread. Views read what is derived
+    /// from it: the player reports often, mostly to say the same.
+    pub snapshot: Signal<Option<PlayerSnapshot>>,
+    song: Derived<Option<Id>>,
+    playing: Derived<bool>,
+    /// Shuffle, and the loop mode.
+    pub modes: Derived<(bool, LoopMode)>,
+    pub up_next: Derived<Arc<Vec<(QueueItem, QueueKind)>>>,
     /// Position in the current track, refreshed by the player's ticks. Views
     /// read it in a `scope`, the only part of them a tick then updates.
     pub elapsed: Signal<Duration>,
@@ -38,20 +48,38 @@ pub struct PlayerState {
     /// The pointer is over the mini player, which shows its buttons.
     pub mini_hover: bool,
     /// Off, the player keeps [`FIXED_ACCENT`] whatever cover plays.
-    pub accent_fixed: bool,
+    pub accent_fixed: Signal<bool>,
 }
 
 impl Default for PlayerState {
     fn default() -> Self {
+        let snapshot: Signal<Option<PlayerSnapshot>> = Signal::default();
         PlayerState {
-            snapshot: None,
+            song: of(&snapshot, |s| s.song_id),
+            playing: of(&snapshot, |s| s.is_playing && !s.is_paused),
+            modes: of(&snapshot, |s| (s.is_shuffled, s.loop_mode)),
+            up_next: of(&snapshot, |s| s.up_next.clone()),
+            snapshot,
             elapsed: Signal::default(),
             scrub: Signal::default(),
             volume: signal(1.),
             mini_hover: false,
-            accent_fixed: false,
+            accent_fixed: Signal::default(),
         }
     }
+}
+
+/// A part of the player's state, or its default before the first report. What
+/// reads it runs again only when that part changes.
+fn of<T>(
+    snapshot: &Signal<Option<PlayerSnapshot>>,
+    part: impl Fn(&PlayerSnapshot) -> T + Send + Sync + 'static,
+) -> Derived<T>
+where
+    T: Default + PartialEq + Send + Sync + 'static,
+{
+    let snapshot = snapshot.clone();
+    derived(move || snapshot.with(|s| s.as_ref().map(&part).unwrap_or_default()))
 }
 
 /// The accent when it does not follow the cover, or the cover has no color.
@@ -66,7 +94,7 @@ pub enum PlayerView {
 
 impl PlayerState {
     pub fn song_id(&self) -> Option<Id> {
-        self.snapshot.as_ref().and_then(|s| s.song_id)
+        self.song.get()
     }
 
     pub fn view(&self) -> PlayerView {
@@ -77,25 +105,7 @@ impl PlayerState {
     }
 
     pub fn is_playing(&self) -> bool {
-        self.snapshot
-            .as_ref()
-            .is_some_and(|s| s.is_playing && !s.is_paused)
-    }
-
-    /// Whether `new` tells nothing the views read from the snapshot, with the
-    /// track now at `at`: the player's answer to a volume change. A jump in
-    /// the position is news: it moves the lyrics.
-    pub fn is_echo(&self, new: &PlayerSnapshot, at: Duration) -> bool {
-        const DRIFT: Duration = Duration::from_millis(100);
-        self.snapshot.as_ref().is_some_and(|old| {
-            new.elapsed.abs_diff(at) < DRIFT
-                && *old
-                    == PlayerSnapshot {
-                        elapsed: old.elapsed,
-                        volume: old.volume,
-                        ..new.clone()
-                    }
-        })
+        self.playing.get()
     }
 }
 
@@ -159,7 +169,7 @@ pub fn now_playing(state: &PlayerState, orchestra: &Orchestra) -> Option<NowPlay
     let accent = cover
         .swatches
         .first()
-        .filter(|_| !state.accent_fixed)
+        .filter(|_| !state.accent_fixed.get())
         .map_or(FIXED_ACCENT, |s| s.to_color());
     let bg = under_white(accent);
     let fg = clr!(white);
@@ -547,37 +557,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_echo_changes_only_the_volume() {
-        let at = Duration::from_secs(30);
-        let old = PlayerSnapshot {
+    fn parts_of_the_state_change_on_their_own() {
+        let state = PlayerState::default();
+        assert_eq!((state.song_id(), state.is_playing()), (None, false));
+        let queue = || {
+            Arc::new(vec![(
+                QueueItem {
+                    queue_id: uuid::Uuid::nil(),
+                    song_id: Id::Unresolved,
+                },
+                QueueKind::Normal,
+            )])
+        };
+        let report = PlayerSnapshot {
             song_id: Some(Id::Unresolved),
             is_playing: true,
             is_paused: false,
-            elapsed: at,
+            elapsed: Duration::ZERO,
             volume: 0.5,
             is_shuffled: false,
-            loop_mode: Default::default(),
-            up_next: Arc::default(),
+            loop_mode: LoopMode::Off,
+            up_next: queue(),
         };
-        let mut state = PlayerState::default();
-        assert!(!state.is_echo(&old, at));
-        state.snapshot = Some(old.clone());
+        state.snapshot.set(Some(report.clone()));
+        assert!(state.is_playing());
+        let up_next = state.up_next.get();
 
-        let now = at + Duration::from_millis(400);
-        let echo = PlayerSnapshot {
-            elapsed: now,
+        // The same queue, listed anew: what reads it has nothing to redo.
+        state.snapshot.set(Some(PlayerSnapshot {
             volume: 0.8,
-            up_next: Arc::default(),
-            ..old
-        };
-        assert!(state.is_echo(&echo, now));
-        // A seek, then a pause.
-        assert!(!state.is_echo(&echo, now + Duration::from_secs(5)));
-        let paused = PlayerSnapshot {
-            is_paused: true,
-            ..echo
-        };
-        assert!(!state.is_echo(&paused, now));
+            up_next: queue(),
+            ..report
+        }));
+        assert!(state.is_playing());
+        assert!(Arc::ptr_eq(&state.up_next.get(), &up_next));
     }
 
     #[test]

@@ -14,7 +14,7 @@ use mtk::{
     },
 };
 
-use super::{Body, Room};
+use super::Body;
 use crate::{
     fonts::Font::{InterVariable, Iosevka},
     orchestra::{
@@ -315,10 +315,10 @@ pub(super) fn heading(s: &str, fg: Color) -> impl View<StageState, Message = Sta
 pub(super) fn album_strip(
     albums: &[&Album],
     side: f32,
-    room: Room,
+    fg: Color,
+    from: IsleId,
     orch: &Orchestra,
 ) -> impl View<StageState, Message = StageMsg> + use<> {
-    let Room { fg, id: from, .. } = room;
     let items = keyed_sequence(albums.iter().map(|album| {
         let (path, tint) = album_art(Some(album), orch, fg);
         let year = album

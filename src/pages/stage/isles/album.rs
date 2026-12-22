@@ -12,7 +12,7 @@ use mtk::{
 };
 
 use super::{
-    Body, Room, StageData, color_bits,
+    Body, Room, StageData,
     common::{
         album_art, album_strip, artist_albums, button, cell, heading, line, link, minutes, note,
         plural, scrollbar, small_cover, style_text, track_row,
@@ -31,34 +31,24 @@ use crate::{
     },
 };
 
-pub(super) fn meta(id: Id, orch: &Orchestra) -> String {
-    orch.get_album(&id)
+pub(super) fn meta(id: Id, data: &StageData) -> String {
+    let library = data.library.get();
+    library
+        .orchestra
+        .get_album(&id)
         .map_or(String::new(), |a| a.name.clone())
 }
 
 /// One album: its cover and facts, Play and Shuffle, its tracks, and more
 /// by its artist.
 pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
-    let playing = data.player.song_id();
-    let key = (
-        id,
-        data.library_rev,
-        data.listening_rev,
-        playing,
-        room.w.to_bits(),
-        room.h.to_bits(),
-        color_bits(room.fg),
-        room.id,
-    );
-    let orch = data.orchestra.clone();
-    let album_ids = data.albums.clone();
-    let listening = data.listening.clone();
-
-    memoize(key, move |_| {
-        let Room {
-            w, h, fg, id: from, ..
-        } = room;
-        let orch = &orch;
+    let params = (id, room.w, room.h, room.fg, room.id);
+    let data = data.clone();
+    memoize(params, move |&(id, w, h, fg, from)| {
+        let playing = data.player.song_id();
+        let library = data.library.get();
+        let listening = data.listening.get();
+        let orch = &library.orchestra;
         let Some(album) = orch.get_album(&id) else {
             return note("Album not found", None, fg);
         };
@@ -165,7 +155,7 @@ pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
 
         let more: Vec<&Album> = album
             .artist
-            .map(|a| artist_albums(a, &album_ids, orch))
+            .map(|a| artist_albums(a, &library.albums, orch))
             .unwrap_or_default()
             .into_iter()
             .filter(|a| a.id != id)
@@ -176,7 +166,7 @@ pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
                     &format!("More by {}", artist.map_or("", |a| a.name.as_str())),
                     fg,
                 ),
-                album_strip(&more, 76., room, orch),
+                album_strip(&more, 76., fg, from, orch),
             ))
             .style(
                 Style::new()

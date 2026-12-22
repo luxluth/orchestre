@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use mtk::{
     JustifyContent, Size, Style,
     ui::{
@@ -10,24 +8,22 @@ use mtk::{
 };
 
 use super::{
-    ArcPtrEq, Body, Room, StageData, color_bits,
+    Body, Room, StageData,
     common::{album_art, artists_of, minutes, note, player, scrollbar, small_cover, track_row},
 };
-use crate::{
-    orchestra::audio::{QueueItem, QueueKind},
-    pages::{TimeFormat, player::PlayerUiMsg},
-};
+use crate::pages::{TimeFormat, player::PlayerUiMsg};
 
 const QUEUE_ROW: f32 = 48.;
 
 pub(super) fn meta(data: &StageData) -> String {
-    let next = up_next(data);
+    let next = data.player.up_next.get();
     if next.is_empty() {
         return String::new();
     }
+    let library = data.library.get();
     let total = next
         .iter()
-        .filter_map(|(item, _)| data.orchestra.get_song(&item.song_id))
+        .filter_map(|(item, _)| library.orchestra.get_song(&item.song_id))
         .map(|s| s.duration)
         .sum();
     format!("{} next · {}", next.len(), minutes(total))
@@ -35,25 +31,15 @@ pub(super) fn meta(data: &StageData) -> String {
 
 /// What plays next, in order; clicking a track jumps to it.
 pub(super) fn body(room: Room, data: &StageData) -> Body {
-    let next = up_next(data);
-    let show_cover = room.w >= 260.;
-    let key = (
-        data.library_rev,
-        ArcPtrEq(next.clone()),
-        show_cover,
-        color_bits(room.fg),
-    );
-    let orch = data.orchestra.clone();
-
-    memoize(key, move |_| {
-        let fg = room.fg;
+    let library = data.library.clone();
+    let up_next = data.player.up_next.clone();
+    memoize((room.w >= 260., room.fg), move |&(show_cover, fg)| {
+        let next = up_next.get();
         if next.is_empty() {
             return note("Nothing queued", Some("Play an album or a track"), fg);
         }
-        let orch = orch.clone();
-        let next = next.clone();
-        // Only the rows in view are built: a queue can hold the whole library,
-        // and the isle is rebuilt at every tick of the player.
+        let orch = library.get().orchestra.clone();
+        // Only the rows in view are built: a queue can hold the whole library.
         virtual_list_count(next.len(), QUEUE_ROW, move |i| {
             let (item, kind) = next[i];
             let song = orch.get_song(&item.song_id);
@@ -93,12 +79,4 @@ pub(super) fn body(room: Room, data: &StageData) -> Body {
         .boxed()
     })
     .boxed()
-}
-
-fn up_next(data: &StageData) -> Arc<Vec<(QueueItem, QueueKind)>> {
-    data.player
-        .snapshot
-        .as_ref()
-        .map(|s| s.up_next.clone())
-        .unwrap_or_default()
 }

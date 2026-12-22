@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use mtk::{
     AlignItems, BackgroundClip, Color, ColorStop, Edges, FlexWrap, Length, LinearGradient,
@@ -9,18 +9,18 @@ use mtk::{
         BoxedViewExt, EventKind, View, ViewEventExt, ViewStyleExt,
         keyed::{keyed, keyed_sequence},
         memoize::memoize,
-        scope,
+        scope, untracked,
         widgets::{column, container, row, scroll_view, spacer, text},
     },
 };
 
 use super::{
-    ArcPtrEq, Body, Room, StageData, color_bits,
+    Body, Room, StageData,
     common::{note, player, style_text},
 };
 use crate::{
     orchestra::{
-        lyrics::{HELD_WORD_MIN, LyricLine, LyricWord, Lyrics},
+        lyrics::{HELD_WORD_MIN, LyricLine, LyricWord},
         track::Id,
     },
     pages::{
@@ -45,7 +45,7 @@ const DOT_SPRING: Spring = Spring::new(1.0, 120.0, 14.0);
 const HEADER_H: f32 = 84.;
 
 pub(super) fn meta(data: &StageData) -> String {
-    match data.lyrics {
+    match data.lyrics.get() {
         Some(l) if l.synced => "synced".into(),
         _ => String::new(),
     }
@@ -120,224 +120,201 @@ pub(super) fn body(room: Room, state: &StageState, data: &StageData) -> Body {
     .boxed()
 }
 
-#[derive(Clone, PartialEq)]
-enum LyricsKey {
-    Hidden,
-    Live {
-        song: Option<Id>,
-        lyrics: Option<ArcPtrEq<Lyrics>>,
-        current: Option<usize>,
-        pos: Duration,
-        playing: bool,
-        room_w: u32,
-        room_h: u32,
-        fg: [u32; 4],
-        bg: [u32; 4],
-        expanded: bool,
-        id: IsleId,
-        heights_rev: u64,
-        reading: bool,
-        snaps: bool,
-    },
-}
-
 /// Synced lyrics scroll on their own: the line being sung sits a third of
 /// the way down, lit, the others fading with their distance from it. Word-
 /// synced lines sweep a soft highlight across each word with a spring lift,
 /// and `>= 5s` intros or gaps render as three animated dots. Toward the top
 /// and bottom, synced lines fade into the isle.
 pub(super) fn lines(room: Room, state: &StageState, data: &StageData) -> Body {
-    let playing_song = data.player.song_id();
-    let lyrics = data.lyrics.cloned();
-    let current = data.lyric_line;
-    let playing = data.player.is_playing();
-    let pos = match (lyrics.as_ref(), current) {
-        (Some(l), Some(idx)) if l.synced => l
-            .lines
-            .get(idx)
-            .filter(|line| line.interlude || !line.words.is_empty())
-            .map_or(Duration::ZERO, |_| data.lyric_pos),
-        _ => Duration::ZERO,
-    };
-    let (heights, is_reading, snaps) = match playing_song {
-        Some(song) => (
-            state
-                .lyric_heights
-                .get(&room.id)
-                .filter(|(id, _)| *id == song)
-                .map(|(_, h)| Arc::clone(h)),
-            state.reading_song() == Some(song),
-            state.lyric_snaps(room.id),
-        ),
-        None => (None, false, false),
-    };
-    let reading = state.lyric_reading.clone();
-
-    let key = if room.hidden {
-        LyricsKey::Hidden
-    } else {
-        LyricsKey::Live {
-            song: playing_song,
-            lyrics: lyrics.clone().map(ArcPtrEq),
-            current,
-            pos,
-            playing,
-            room_w: room.w.to_bits(),
-            room_h: room.h.to_bits(),
-            fg: color_bits(room.fg),
-            bg: color_bits(room.bg),
-            expanded: room.expanded,
-            id: room.id,
-            heights_rev: state.lyric_heights_rev,
-            reading: is_reading,
-            snaps,
-        }
-    };
-
-    memoize(key, move |key| {
-        let fg = room.fg;
-        if playing_song.is_none() {
-            return note("Nothing playing", None, fg);
-        }
-        let Some(lyrics) = lyrics.as_ref() else {
-            return note("No lyrics", Some("Put an .lrc file next to the track"), fg);
-        };
-        let size = if room.expanded {
-            (room.w / 22.).clamp(24., 44.)
-        } else {
-            (room.w / 16.).clamp(16., 28.)
-        };
-
-        if !lyrics.synced {
-            let lines = keyed_sequence(lyrics.lines.iter().enumerate().map(|(i, l)| {
-                keyed(
-                    i,
-                    text(&l.text).style(Style::new().width(Size::Fill).set_text_style(
-                        style_text(size * 0.7, FontWeight::MEDIUM, fg.with_alpha(200)).wrap(true),
-                    )),
-                )
-            }));
-            let lines = scroll_view(column(lines).style(Style::new().width(Size::Fill).gap(6.)))
-                .style(Style::new().width(Size::Fill).height(Size::Fill));
-            // A page to read, scrolled by hand: no fades, which would hide its
-            // first lines.
-            return lines.boxed();
-        }
-
-        let song = lyrics.song;
-        let isle = room.id;
-        let heights = heights.as_deref().map_or(&[][..], |h| h.as_slice());
-        let above: f32 = current.map_or(0., |c| {
-            (0..c)
-                .map(|i| heights.get(i).copied().unwrap_or(0.) + LYRIC_GAP)
-                .sum()
-        });
-        // The sung line sits a third of the way down. Moved by hand, the
-        // lyrics go no further than their first or last line at that third.
-        let third = room.h * 0.32;
-        let shift = third - above;
-        let below: f32 = heights.iter().map(|h| h + LYRIC_GAP).sum::<f32>()
-            - heights.last().map_or(0., |h| h + LYRIC_GAP);
-        let (min, max) = (third - below - shift, third - shift);
-        // Following the song, a spring to the sung line, unless the lines were
-        // just measured (on showing, or rewrapped): then at once.
-        let follow = if snaps {
-            (0., Curve::linear())
-        } else {
-            (700., Curve::spring(FLIGHT))
-        };
-
-        // The wheel moves the column alone: its lines are kept while the key
-        // of the whole is the same.
-        let (key, lyrics, reading) = (key.clone(), Arc::clone(lyrics), reading.clone());
-        let moving = scope(move || {
-            let by_hand = reading.get().filter(|r| r.song == song);
-            // Read by hand, as the wheel or the fingers move them.
-            let (motion_ms, motion_curve) = match by_hand.map(|r| r.motion) {
-                Some(LyricMotion::Direct) => (0., Curve::linear()),
-                Some(LyricMotion::Glide(ms)) => (ms, Curve::ease_out()),
-                None => follow,
+    let data = data.clone();
+    let heights = state.lyric_heights.clone();
+    let (reading, reading_song) = (state.lyric_reading.clone(), state.reading_song.clone());
+    memoize(room, move |&room| {
+        follow(!room.hidden, || {
+            let fg = room.fg;
+            if data.player.song_id().is_none() {
+                return note("Nothing playing", None, fg);
+            }
+            let Some(lyrics) = data.lyrics.get() else {
+                return note("No lyrics", Some("Put an .lrc file next to the track"), fg);
             };
-            let lyrics = Arc::clone(&lyrics);
-            container((memoize(key.clone(), move |_| {
-                let lines = keyed_sequence(lyrics.lines.iter().enumerate().map(|(i, line)| {
-                    let distance = current.map_or(i + 1, |c| i.abs_diff(c));
-                    let past = current.is_some_and(|c| i < c);
-                    let active = current == Some(i);
-                    let next_up = current.map_or(i == 0, |c| i == c + 1);
-                    // Nothing to focus on while reading by hand, or before the first
-                    // line is sung.
-                    let blur = if is_reading || current.is_none() {
-                        0.
-                    } else {
-                        line_blur(distance, size)
-                    };
-                    let view = if line.interlude {
-                        interlude_line(line, active, past, pos, playing, size, fg)
-                    } else if !line.words.is_empty() {
-                        word_line(
-                            line, active, next_up, distance, past, is_reading, pos, playing, size,
-                            fg,
-                        )
-                    } else {
-                        plain_synced_line(line, active, distance, past, is_reading, size, fg)
-                    };
-                    let view = container((view,))
-                        .style(
-                            Style::new()
-                                .width(Size::Fill)
-                                .flex_shrink(0.)
-                                .blur(blur)
-                                .transition(TransitionProperty::Blur, 420., Curve::ease_out()),
-                        )
-                        .on_resize(move |state, c| {
-                            let same = state
-                                .lyric_heights
-                                .get(&isle)
-                                .filter(|(id, _)| *id == song)
-                                .and_then(|(_, hs)| hs.get(i).copied())
-                                .is_some_and(|prev| (prev - c.h).abs() < 0.5);
-                            (!same).then_some(StageMsg::LyricHeight(isle, song, i, c.h))
-                        })
-                        .boxed();
-                    keyed((song, i), view)
+            let size = if room.expanded {
+                (room.w / 22.).clamp(24., 44.)
+            } else {
+                (room.w / 16.).clamp(16., 28.)
+            };
+
+            if !lyrics.synced {
+                let lines = keyed_sequence(lyrics.lines.iter().enumerate().map(|(i, l)| {
+                    keyed(
+                        i,
+                        text(&l.text).style(
+                            Style::new().width(Size::Fill).set_text_style(
+                                style_text(size * 0.7, FontWeight::MEDIUM, fg.with_alpha(200))
+                                    .wrap(true),
+                            ),
+                        ),
+                    )
                 }));
+                let lines =
+                    scroll_view(column(lines).style(Style::new().width(Size::Fill).gap(6.)))
+                        .style(Style::new().width(Size::Fill).height(Size::Fill));
+                // A page to read, scrolled by hand: no fades, which would hide its
+                // first lines.
+                return lines.boxed();
+            }
 
-                column(lines).style(Style::new().width(Size::Fill).gap(LYRIC_GAP))
-            }),))
-            .style(
-                Style::new()
-                    .width(Size::Fill)
-                    .translate(0., shift + by_hand.map_or(0., |r| r.moved))
-                    .transition(
-                        TransitionProperty::Transform,
-                        motion_ms as f64,
-                        motion_curve,
-                    ),
-            )
-        });
+            let song = lyrics.song;
+            let isle = room.id;
+            let current = data.lyric_line.get();
+            // How far down the sung line is, the last one, and whether the lines
+            // were just measured.
+            let (above, last, snaps) = heights.with(|all| {
+                let Some(lines) = all.get(&isle).filter(|l| l.song == song) else {
+                    return (current.map_or(0., |c| c as f32 * LYRIC_GAP), 0., false);
+                };
+                let top = |n: usize| -> f32 {
+                    (0..n)
+                        .map(|i| lines.heights.get(i).copied().unwrap_or(0.) + LYRIC_GAP)
+                        .sum()
+                };
+                let last = lines.heights.len().saturating_sub(1);
+                (top(current.unwrap_or(0)), top(last), lines.snap)
+            });
+            // The sung line sits a third of the way down. Moved by hand, the
+            // lyrics go no further than their first or last line at that third.
+            let third = room.h * 0.32;
+            let shift = third - above;
+            let (min, max) = (third - last - shift, third - shift);
+            // Following the song, a spring to the sung line, unless the lines were
+            // just measured (on showing, or rewrapped): then at once.
+            let to_sung = if snaps {
+                (0., Curve::linear())
+            } else {
+                (700., Curve::spring(FLIGHT))
+            };
 
-        container((moving, fade(room, true), fade(room, false)))
-            .style(
-                Style::new()
-                    .width(Size::Fill)
-                    .height(Size::Fill)
-                    .overflow(Overflow::Hidden),
-            )
-            // A positive delta moves the lyrics down, back to earlier lines.
-            .on_wheel(move |_, wheel| {
-                Some(StageMsg::LyricsWheel {
-                    song,
-                    delta: wheel.delta_y,
-                    touchpad: wheel.is_touchpad,
-                    lifted: wheel.phase == mtk::winit::event::TouchPhase::Ended,
-                    min,
-                    max,
+            // The wheel moves the column alone: its lines are kept.
+            let (data, reading) = (data.clone(), reading.clone());
+            let reading_song = reading_song.clone();
+            let moving = scope(move || {
+                let by_hand = reading.get().filter(|r| r.song == song);
+                // Read by hand, as the wheel or the fingers move them.
+                let (motion_ms, motion_curve) = match by_hand.map(|r| r.motion) {
+                    Some(LyricMotion::Direct) => (0., Curve::linear()),
+                    Some(LyricMotion::Glide(ms)) => (ms, Curve::ease_out()),
+                    None => to_sung,
+                };
+                let lines = memoize((size, fg, isle, room.hidden), {
+                    let (data, reading_song) = (data.clone(), reading_song.clone());
+                    move |&(size, fg, isle, hidden)| {
+                        follow(!hidden, || {
+                            synced_lines(&data, reading_song.get(), size, fg, isle)
+                        })
+                    }
+                });
+                container((lines,)).style(
+                    Style::new()
+                        .width(Size::Fill)
+                        .translate(0., shift + by_hand.map_or(0., |r| r.moved))
+                        .transition(
+                            TransitionProperty::Transform,
+                            motion_ms as f64,
+                            motion_curve,
+                        ),
+                )
+            });
+
+            container((moving, fade(room, true), fade(room, false)))
+                .style(
+                    Style::new()
+                        .width(Size::Fill)
+                        .height(Size::Fill)
+                        .overflow(Overflow::Hidden),
+                )
+                // A positive delta moves the lyrics down, back to earlier lines.
+                .on_wheel(move |_, wheel| {
+                    Some(StageMsg::LyricsWheel {
+                        song,
+                        delta: wheel.delta_y,
+                        touchpad: wheel.is_touchpad,
+                        lifted: wheel.phase == mtk::winit::event::TouchPhase::Ended,
+                        min,
+                        max,
+                    })
                 })
-            })
-            .boxed()
+                .boxed()
+        })
     })
     .boxed()
+}
+
+/// Runs `build`, for the view to follow the signals it reads only if `shown`:
+/// lyrics behind another isle stay as they were.
+fn follow<T>(shown: bool, build: impl FnOnce() -> T) -> T {
+    if shown { build() } else { untracked(build) }
+}
+
+/// The lines of synced lyrics, as they look for what is being sung.
+fn synced_lines(
+    data: &StageData,
+    reading_song: Option<Id>,
+    size: f32,
+    fg: Color,
+    isle: IsleId,
+) -> Body {
+    let Some(lyrics) = data.lyrics.get() else {
+        return spacer().boxed();
+    };
+    let song = lyrics.song;
+    let is_reading = reading_song == Some(song);
+    let playing = data.player.is_playing();
+    let current = data.lyric_line.get();
+    // Only words and dots follow the position within their line.
+    let pos = current
+        .and_then(|i| lyrics.lines.get(i))
+        .filter(|line| line.interlude || !line.words.is_empty())
+        .map_or(Duration::ZERO, |_| data.lyric_pos.get());
+
+    let lines = keyed_sequence(lyrics.lines.iter().enumerate().map(|(i, line)| {
+        let distance = current.map_or(i + 1, |c| i.abs_diff(c));
+        let past = current.is_some_and(|c| i < c);
+        let active = current == Some(i);
+        let next_up = current.map_or(i == 0, |c| i == c + 1);
+        // Nothing to focus on while reading by hand, or before the first
+        // line is sung.
+        let blur = if is_reading || current.is_none() {
+            0.
+        } else {
+            line_blur(distance, size)
+        };
+        let view = if line.interlude {
+            interlude_line(line, active, past, pos, playing, size, fg)
+        } else if !line.words.is_empty() {
+            word_line(
+                line, active, next_up, distance, past, is_reading, pos, playing, size, fg,
+            )
+        } else {
+            plain_synced_line(line, active, distance, past, is_reading, size, fg)
+        };
+        let view = container((view,))
+            .style(
+                Style::new()
+                    .width(Size::Fill)
+                    .flex_shrink(0.)
+                    .blur(blur)
+                    .transition(TransitionProperty::Blur, 420., Curve::ease_out()),
+            )
+            .on_resize(move |state: &StageState, c| {
+                (!state.lyric_height_is(isle, song, i, c.h))
+                    .then_some(StageMsg::LyricHeight(isle, song, i, c.h))
+            })
+            .boxed();
+        keyed((song, i), view)
+    }));
+    column(lines)
+        .style(Style::new().width(Size::Fill).gap(LYRIC_GAP))
+        .boxed()
 }
 
 /// The isle's background over the first and last stretch of lines, so they

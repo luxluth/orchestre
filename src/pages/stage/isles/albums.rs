@@ -13,14 +13,11 @@ use mtk::{
 };
 
 use super::{
-    Body, Room, StageData, color_bits,
+    Body, Library, Room, StageData,
     common::{album_art, cell, hit, note, scrollbar, style_text},
 };
 use crate::{
-    orchestra::{
-        Orchestra,
-        track::{Album, Id},
-    },
+    orchestra::track::{Album, Id},
     pages::{
         player::FLIGHT,
         stage::{IsleKind, StageMsg},
@@ -43,38 +40,27 @@ enum Tile {
 }
 
 pub(super) fn meta(query: &str, data: &StageData) -> String {
+    let library = data.library.get();
     if query.trim().is_empty() {
-        return data.albums.len().to_string();
+        return library.albums.len().to_string();
     }
-    albums_matching(query, &data.albums, data.orchestra)
-        .len()
-        .to_string()
+    albums_matching(query, &library).len().to_string()
 }
 
 /// Every album matching the search, as a grid of covers sized to the isle:
 /// by name, by year and by artist (each group opened by a tile with its
 /// name), or by the color of the cover. Clicking one opens it.
 pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
-    let key = (
-        data.library_rev,
-        (by == 4).then_some(data.listening_rev),
-        by,
-        query.to_string(),
-        room.w.to_bits(),
-        color_bits(room.fg),
-        room.id,
-    );
-    let orch = data.orchestra.clone();
-    let album_ids = data.albums.clone();
-    let listening = data.listening.clone();
-    let query = query.to_string();
-
-    memoize(key, move |_| {
-        let Room {
-            w, fg, id: from, ..
-        } = room;
-        let orch = orch.clone();
-        let mut albums = albums_matching(&query, &album_ids, &orch);
+    let params = (by, query.to_string(), room.w, room.fg, room.id);
+    let data = data.clone();
+    memoize(params, move |(by, query, w, fg, from)| {
+        let (by, w, fg, from) = (*by, *w, *fg, *from);
+        let library = data.library.get();
+        let orch = library.orchestra.clone();
+        // Only the order by plays depends on them.
+        let listening = (by == 4).then(|| data.listening.get());
+        let plays_of = |a: &Album| listening.as_ref().map_or(0, |l| l.plays_of(&a.songs));
+        let mut albums = albums_matching(query, &library);
         if albums.is_empty() {
             return note(
                 if query.is_empty() {
@@ -106,23 +92,13 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
                 let (_, tint) = album_art(Some(a), &orch, fg);
                 hue_key(tint)
             }),
-            4 => albums.sort_by_cached_key(|a| {
-                (
-                    std::cmp::Reverse(listening.plays_of(&a.songs)),
-                    a.name.to_lowercase(),
-                )
-            }),
+            4 => albums
+                .sort_by_cached_key(|a| (std::cmp::Reverse(plays_of(a)), a.name.to_lowercase())),
             _ => albums.sort_by_cached_key(|a| a.name.to_lowercase()),
         }
         // Under each cover, its plays when ordered by them, else its artist.
-        let plays: Option<Arc<HashMap<Id, u32>>> = (by == 4).then(|| {
-            Arc::new(
-                albums
-                    .iter()
-                    .map(|a| (a.id, listening.plays_of(&a.songs)))
-                    .collect(),
-            )
-        });
+        let plays: Option<Arc<HashMap<Id, u32>>> =
+            (by == 4).then(|| Arc::new(albums.iter().map(|a| (a.id, plays_of(a))).collect()));
 
         // Lay the tiles out, a group starting on a fresh row with its label.
         let mut tiles: Vec<Tile> = Vec::with_capacity(albums.len() + 16);
@@ -295,9 +271,11 @@ fn hue_key(c: Color) -> (u8, i32) {
     (0, (h * 60. * 10.) as i32)
 }
 
-fn albums_matching<'a>(query: &str, album_ids: &[Id], orch: &'a Orchestra) -> Vec<&'a Album> {
+fn albums_matching<'a>(query: &str, library: &'a Library) -> Vec<&'a Album> {
+    let orch = &library.orchestra;
     let q = query.trim().to_lowercase();
-    album_ids
+    library
+        .albums
         .iter()
         .filter_map(|id| orch.get_album(id))
         .filter(|a| {

@@ -13,46 +13,35 @@ use mtk::{
 };
 
 use super::{
-    Body, Room, StageData, color_bits,
+    Body, Library, Room, StageData,
     common::{hit, note, scrollbar, style_text, track_row},
 };
 use crate::{
-    orchestra::{Orchestra, listening::Listening, track::Id},
+    orchestra::{listening::Listening, track::Id},
     pages::stage::{IsleKind, StageMsg},
 };
 
 const ARTIST_ROW: f32 = 34.;
 
 pub(super) fn meta(query: &str, data: &StageData) -> String {
+    let library = data.library.get();
     if query.trim().is_empty() {
-        return data.artist_count.to_string();
+        return library.artist_count.to_string();
     }
-    artist_tracks(query, &data.songs, data.orchestra)
-        .len()
-        .to_string()
+    artist_tracks(query, &library).len().to_string()
 }
 
 /// Everyone in the library. By tracks: a cloud of names, the more tracks
 /// the larger; A–Z: a list with their counts; by plays: the cloud again,
 /// the more played the larger. Clicking a name opens them.
 pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
-    let key = (
-        data.library_rev,
-        (by == 2).then_some(data.listening_rev),
-        by,
-        query.to_string(),
-        color_bits(room.fg),
-        room.id,
-    );
-    let orch = data.orchestra.clone();
-    let song_ids = data.songs.clone();
-    let listening = data.listening.clone();
-    let query = query.to_string();
-
-    memoize(key, move |_| {
-        let Room { fg, id: from, .. } = room;
-        let orch = orch.clone();
-        let mut artists = artist_tracks(&query, &song_ids, &orch);
+    let params = (by, query.to_string(), room.fg, room.id);
+    let data = data.clone();
+    memoize(params, move |(by, query, fg, from)| {
+        let (by, fg, from) = (*by, *fg, *from);
+        let library = data.library.get();
+        let orch = library.orchestra.clone();
+        let mut artists = artist_tracks(query, &library);
         if artists.is_empty() {
             return note(
                 if query.is_empty() {
@@ -112,7 +101,7 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
         // By plays, the cloud weighs each artist by how much their tracks
         // were played.
         if by == 2 {
-            let plays = artist_plays(&song_ids, &orch, &listening);
+            let plays = artist_plays(&library, &data.listening.get());
             for (id, n) in &mut artists {
                 *n = plays.get(id).copied().unwrap_or(0) as usize;
             }
@@ -168,9 +157,10 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
 }
 
 /// How many times each artist's tracks were played, all together.
-fn artist_plays(song_ids: &[Id], orch: &Orchestra, listening: &Listening) -> HashMap<Id, u32> {
+fn artist_plays(library: &Library, listening: &Listening) -> HashMap<Id, u32> {
+    let orch = &library.orchestra;
     let mut plays: HashMap<Id, u32> = HashMap::new();
-    for song in song_ids.iter().filter_map(|id| orch.get_song(id)) {
+    for song in library.songs.iter().filter_map(|id| orch.get_song(id)) {
         let n = listening.plays(&song.id);
         if n > 0 {
             for a in &song.artists {
@@ -183,10 +173,11 @@ fn artist_plays(song_ids: &[Id], orch: &Orchestra, listening: &Listening) -> Has
 
 /// Every artist matching the search, with how many tracks of theirs the
 /// library holds.
-fn artist_tracks(query: &str, song_ids: &[Id], orch: &Orchestra) -> Vec<(Id, usize)> {
+fn artist_tracks(query: &str, library: &Library) -> Vec<(Id, usize)> {
+    let orch = &library.orchestra;
     let q = query.trim().to_lowercase();
     let mut counts: HashMap<Id, usize> = HashMap::new();
-    for song in song_ids.iter().filter_map(|id| orch.get_song(id)) {
+    for song in library.songs.iter().filter_map(|id| orch.get_song(id)) {
         for a in &song.artists {
             *counts.entry(*a).or_default() += 1;
         }

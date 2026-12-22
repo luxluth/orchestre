@@ -12,7 +12,7 @@ use mtk::{
 };
 
 use super::{
-    Body, Room, StageData, color_bits,
+    Body, Library, Room, StageData,
     common::{
         artist_links, artists_of, cell, glyph, hit, link, links, note, plays_text, scrollbar,
         style_text,
@@ -21,11 +21,7 @@ use super::{
 use crate::{
     fonts::Font::Iosevka,
     icons,
-    orchestra::{
-        Orchestra,
-        listening::Listening,
-        track::{Id, Song},
-    },
+    orchestra::track::{Id, Song},
     pages::{
         TimeFormat,
         stage::{IsleKind, StageMsg, StageState},
@@ -38,39 +34,33 @@ const TRACK_ROW: f32 = 34.;
 const LIKED: u8 = 5;
 
 pub(super) fn meta(query: &str, by: u8, data: &StageData) -> String {
-    if by != LIKED && query.trim().is_empty() {
-        return data.songs.len().to_string();
+    let library = data.library.get();
+    if by == LIKED {
+        let listening = data.listening.get();
+        let liked = |s: &Song| listening.liked(&s.id);
+        songs_matching(query, &library).filter(|s| liked(s)).count()
+    } else if query.trim().is_empty() {
+        library.songs.len()
+    } else {
+        songs_matching(query, &library).count()
     }
-    songs_matching(query, by, &data.songs, data.orchestra, data.listening)
-        .len()
-        .to_string()
+    .to_string()
 }
 
 /// Every track, one per row: title, then artist, album and length as the
 /// isle gets wide enough for them. Clicking one plays the list from it.
 pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
-    let playing = data.player.song_id();
-    let key = (
-        data.library_rev,
-        data.listening_rev,
-        by,
-        query.to_string(),
-        playing,
-        room.w.to_bits(),
-        color_bits(room.fg),
-        room.id,
-    );
-    let orchestra = data.orchestra.clone();
-    let song_ids = data.songs.clone();
-    let listening = data.listening.clone();
-    let query = query.to_string();
-
-    memoize(key, move |_| {
-        let Room {
-            w, fg, id: from, ..
-        } = room;
-        let orchestra = orchestra.clone();
-        let mut list: Vec<&Song> = songs_matching(&query, by, &song_ids, &orchestra, &listening);
+    let params = (by, query.to_string(), room.w, room.fg, room.id);
+    let data = data.clone();
+    memoize(params, move |(by, query, w, fg, from)| {
+        let (by, w, fg, from) = (*by, *w, *fg, *from);
+        let playing = data.player.song_id();
+        let library = data.library.get();
+        let listening = data.listening.get();
+        let orchestra = library.orchestra.clone();
+        let mut list: Vec<&Song> = songs_matching(query, &library)
+            .filter(|s| by != LIKED || listening.liked(&s.id))
+            .collect();
         if list.is_empty() {
             return match (by, query.is_empty()) {
                 (LIKED, true) => note(
@@ -99,7 +89,7 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
                 )
             }),
             3 => list.sort_by_key(|a| std::cmp::Reverse(a.duration)),
-            // Liked only (see `songs_matching`), newest first.
+            // Liked only, newest first.
             LIKED => list.sort_by_key(|a| std::cmp::Reverse(a.created_at)),
             // Most played first; among equals, newest first.
             _ => list.sort_by(|a, b| {
@@ -221,20 +211,15 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
     .boxed()
 }
 
-/// The tracks the search finds; liked ones only when the isle shows those.
-fn songs_matching<'a>(
-    query: &str,
-    by: u8,
-    song_ids: &[Id],
-    orch: &'a Orchestra,
-    listening: &Listening,
-) -> Vec<&'a Song> {
+/// The tracks the search finds.
+fn songs_matching<'a>(query: &str, library: &'a Library) -> impl Iterator<Item = &'a Song> {
     let q = query.trim().to_lowercase();
-    song_ids
+    let orch = &library.orchestra;
+    library
+        .songs
         .iter()
         .filter_map(|id| orch.get_song(id))
-        .filter(|s| by != LIKED || listening.liked(&s.id))
-        .filter(|s| {
+        .filter(move |s| {
             q.is_empty()
                 || hit(&q, &s.title)
                 || hit(&q, &artists_of(s, orch))
@@ -242,7 +227,6 @@ fn songs_matching<'a>(
                     .and_then(|a| orch.get_album(&a))
                     .is_some_and(|a| hit(&q, &a.name))
         })
-        .collect()
 }
 
 /// Text in a fixed width that opens something when clicked.

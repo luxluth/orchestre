@@ -18,7 +18,7 @@ use mtk::{
 use super::{GAP, PAD, StageMsg, StageState, icon, isles::StageData, label};
 use crate::{
     icons,
-    orchestra::config::ThemeChoice,
+    orchestra::config::{Config, ThemeChoice},
     pages::{BAR_HEIGHT, Theme},
 };
 
@@ -41,15 +41,18 @@ fn settings(msg: SettingsMsg) -> StageMsg {
 
 pub(super) fn panel(
     data: &StageData,
+    config: &Config,
+    scanning: Option<&str>,
     theme: Theme,
 ) -> impl View<StageState, Message = StageMsg> + use<> {
     let fg = theme.fg();
-    let config = data.config;
+    // Read as it is now: a new library comes with a rebuild of the whole app.
+    let library = data.library.get_untracked();
     let dirs = &config.music_dirs;
     let only_one = dirs.len() <= 1;
 
     let folders = keyed_sequence(dirs.iter().enumerate().map(|(i, dir)| {
-        let count = data
+        let count = library
             .orchestra
             .collection
             .songs
@@ -102,7 +105,7 @@ pub(super) fn panel(
         keyed(dir.display().to_string(), item)
     }));
 
-    let scanning = data.scanning.map(|file| {
+    let scanning = scanning.map(|file| {
         text(format!("Reading {file}")).style(
             Style::new()
                 .width(Size::Fill)
@@ -114,7 +117,8 @@ pub(super) fn panel(
     let folder_actions = row((
         link_button(icons::PLUS, "Add a folder", fg, SettingsMsg::PickFolder),
         spacer().style(Style::new().width(Size::Fill)),
-        (data.scanning.is_none())
+        scanning
+            .is_none()
             .then(|| link_button(icons::ROTATE_CCW_SQUARE, "Rescan", fg, SettingsMsg::Rescan)),
     ))
     .style(

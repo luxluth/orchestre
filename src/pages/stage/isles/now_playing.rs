@@ -14,14 +14,14 @@ use mtk::{
 };
 
 use super::{
-    Body, Room, StageData, color_bits,
+    Body, Room, StageData,
     common::{artist_links, glyph, line, link, links, note, player, style_text},
     lyrics,
 };
 use crate::{
     fonts::Font::Iosevka,
     icons,
-    orchestra::{Orchestra, audio::LoopMode, track::Id},
+    orchestra::{Orchestra, audio::LoopMode},
     pages::{
         TimeFormat,
         player::{
@@ -36,53 +36,22 @@ use crate::{
 const TIMELINE_H: f32 = 22.;
 const CONTROLS_H: f32 = 40.;
 
-/// What the isle shows, but for the position: the timeline follows that on
-/// its own.
-#[derive(Clone, PartialEq)]
-struct NowPlayingKey {
-    song: Option<Id>,
-    library_rev: u64,
-    accent_fixed: bool,
-    playing: bool,
-    shuffled: bool,
-    looping: LoopMode,
-    liked: bool,
-    room_w: u32,
-    room_h: u32,
-    fg: [u32; 4],
-    expanded: bool,
-    beside_lyrics: bool,
-    id: IsleId,
-}
-
 /// Cover, credits, timeline and controls. Beside the cover when the isle is
 /// wide, under it otherwise; without it when there is no room for one.
 /// Grown over the stage with lyrics to show, it is the full player: the
 /// track in a column, the lyrics beside it.
 pub(super) fn body(room: Room, stage: &StageState, data: &StageData) -> Body {
-    let beside_lyrics = room.expanded && data.lyrics.is_some() && data.now_playing().is_some();
-    let song = data.player.song_id();
-    let snapshot = data.player.snapshot.as_ref();
-    let liked = song.is_some_and(|song| data.listening.liked(&song));
-    let key = NowPlayingKey {
-        song,
-        library_rev: data.library_rev,
-        accent_fixed: data.player.accent_fixed,
-        playing: data.player.is_playing(),
-        shuffled: snapshot.is_some_and(|s| s.is_shuffled),
-        looping: snapshot.map_or(LoopMode::Off, |s| s.loop_mode),
-        liked,
-        room_w: room.w.to_bits(),
-        room_h: room.h.to_bits(),
-        fg: color_bits(room.fg),
-        expanded: room.expanded,
-        beside_lyrics,
-        id: room.id,
+    let beside_lyrics = room.expanded
+        && data.lyrics.with(|lyrics| lyrics.is_some())
+        && data.now_playing().is_some();
+    // Whether it is hidden changes nothing in it.
+    let shown = Room {
+        hidden: false,
+        ..room
     };
-    let state = data.player.clone();
-    let orchestra = data.orchestra.clone();
-    let track = memoize(key, move |_| {
-        track(room, &state, &orchestra, liked, beside_lyrics)
+    let track = memoize((shown, beside_lyrics), {
+        let data = data.clone();
+        move |&(room, beside_lyrics)| track(room, &data, beside_lyrics)
     });
     if !beside_lyrics {
         return track.boxed();
@@ -94,7 +63,6 @@ pub(super) fn body(room: Room, stage: &StageState, data: &StageData) -> Body {
     };
     row((
         track,
-        // Out of the memoized part: the lyrics have a key of their own.
         container((lyrics::lines(lyrics_room, stage, data),))
             .style(Style::new().width(Size::Fill).height(Size::Fill))
             .animate_keyframes(
@@ -142,13 +110,12 @@ fn beside_width(room: Room) -> f32 {
 }
 
 /// The isle without the lyrics, which `beside_lyrics` leaves room for.
-fn track(
-    room: Room,
-    state: &PlayerState,
-    orchestra: &Orchestra,
-    liked: bool,
-    beside_lyrics: bool,
-) -> Body {
+fn track(room: Room, data: &StageData, beside_lyrics: bool) -> Body {
+    let state = &data.player;
+    let orchestra = &data.library.get().orchestra;
+    let liked = state
+        .song_id()
+        .is_some_and(|song| data.listening.with(|l| l.liked(&song)));
     let Some(np) = now_playing(state, orchestra) else {
         return note(
             "Nothing playing",
@@ -371,9 +338,7 @@ fn controls(
     const HEART: f32 = 25. + 8.;
     let gap = ((width - 2. * HEART - ICONS) / 4.).clamp(8., 18.);
     let inline = ICONS + 4. * gap + 2. * HEART > width;
-    let snapshot = state.snapshot.as_ref();
-    let shuffled = snapshot.is_some_and(|s| s.is_shuffled);
-    let looping = snapshot.map_or(LoopMode::Off, |s| s.loop_mode);
+    let (shuffled, looping) = state.modes.get();
 
     let transport = row((
         control(

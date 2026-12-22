@@ -15,7 +15,8 @@ use mtk::{
     command::Command,
     switch,
     ui::{
-        BoxedViewExt, OsDraggableExt, View, ViewAdaptExt, ViewEventExt, router,
+        BoxedViewExt, OsDraggableExt, Signal, View, ViewAdaptExt, ViewEventExt, router, scope,
+        signal,
         widgets::{container, csd_frame},
     },
     windowing::{Window, WindowAttributes},
@@ -35,7 +36,11 @@ use crate::{
         Theme,
         landing::{LandingMsg, LandingState},
         player::{PlayerState, PlayerUiMsg},
-        stage::{IsleKind, StageMsg, StageState, isles::StageData, settings::SettingsMsg},
+        stage::{
+            IsleKind, StageMsg, StageState,
+            isles::{Library, StageData},
+            settings::SettingsMsg,
+        },
     },
     platform::{AudioOutput, Platform, PlatformCommand, PlatformMessage, init_platform},
 };
@@ -93,22 +98,17 @@ pub struct Supervisor {
     pub progress: Duration,
     pub progress_raw: Arc<AtomicU64>,
     pub landing: LandingState,
-    /// Every song, newest first, and every album, by name: the order the
-    /// stage's lenses start from.
-    pub songs: Arc<Vec<Id>>,
-    pub albums: Arc<Vec<Id>>,
-    pub library_rev: u64,
-    pub library_totals: String,
-    pub artist_count: usize,
+    pub library: Signal<Arc<Library>>,
     pub player: PlayerState,
     pub stage: StageState,
     /// The current track's lyrics, loaded when it starts, and the track
     /// they were looked for: it may have none.
-    pub lyrics: Option<Arc<Lyrics>>,
+    pub lyrics: Signal<Option<Arc<Lyrics>>>,
     pub lyrics_song: Option<Id>,
-    /// The lyric line being sung, and the playback position it was synced at.
-    pub lyric_line: Option<usize>,
-    pub lyric_pos: Duration,
+    /// The lyric line being sung, and the playback position when the lyrics
+    /// last changed.
+    pub lyric_line: Signal<Option<usize>>,
+    pub lyric_pos: Signal<Duration>,
     /// Number of the last timer set for the next lyric line; an older one
     /// that fires does nothing.
     pub lyric_timer: u64,
@@ -119,15 +119,13 @@ pub struct Supervisor {
     pub theme: Theme,
     /// The system's preference, as last reported.
     pub system_theme: Theme,
-    pub orchestra: Option<Arc<Orchestra>>,
     /// `orchestre.conf` as last read or written by the app.
     pub config: Config,
     /// While the folders are read again from the settings: the file being
     /// read.
     pub scanning: Option<String>,
     /// Plays and likes, saved in the data directory.
-    pub listening: Arc<Listening>,
-    pub listening_rev: u64,
+    pub listening: Signal<Arc<Listening>>,
     /// A timer is on its way to bring lyrics read by hand back.
     pub lyrics_return_pending: bool,
     /// How much of the current track was heard, toward a play.
@@ -139,10 +137,14 @@ pub struct Supervisor {
 /// Takes the player's latest position toward a play of the current track,
 /// and saves the count when it becomes one.
 fn hear(state: &mut Supervisor) {
-    let (Some(song), Some(orch)) = (state.player.song_id(), state.orchestra.as_ref()) else {
+    let Some(song) = state.player.song_id() else {
         return;
     };
-    let length = orch.get_song(&song).map_or(Duration::ZERO, |s| s.duration);
+    let library = state.library.get();
+    let length = library
+        .orchestra
+        .get_song(&song)
+        .map_or(Duration::ZERO, |s| s.duration);
     let playing = state.player.is_playing();
     if let Some(played) = Heard::hear(
         &mut state.heard,
@@ -151,9 +153,10 @@ fn hear(state: &mut Supervisor) {
         playing,
         length,
     ) {
-        Arc::make_mut(&mut state.listening).count_play(played);
-        state.listening_rev += 1;
-        save_listening(&state.listening);
+        state
+            .listening
+            .update(|l| Arc::make_mut(l).count_play(played));
+        save_listening(&state.listening.get());
     }
 }
 
@@ -195,7 +198,7 @@ fn change_settings(state: &mut Supervisor, msg: SettingsMsg) {
         }
         SettingsMsg::SetAccentFromCover(on) => {
             save_config(state, |c| c.accent_from_cover = on);
-            state.player.accent_fixed = !on;
+            state.player.accent_fixed.set(!on);
         }
     }
 }
@@ -235,10 +238,7 @@ fn save_config(state: &mut Supervisor, change: impl Fn(&mut Config)) {
 }
 
 /// Lists the library's songs and albums in the order the stage starts from.
-fn list_library(state: &mut Supervisor) {
-    let Some(orch) = state.orchestra.as_ref() else {
-        return;
-    };
+fn list_library(orch: Arc<Orchestra>) -> Library {
     let mut songs: Vec<&Song> = orch.collection.songs.values().collect();
     songs.sort_by(|a, b| {
         b.created_at
@@ -256,17 +256,20 @@ fn list_library(state: &mut Supervisor) {
             }
         }
     }
-    state.artist_count = seen_artists.len();
-    state.library_totals = [
+    let totals = [
         pages::stage::isles::plural(songs.len(), "track"),
         pages::stage::isles::plural(albums.len(), "album"),
         pages::stage::isles::plural(orch.collection.artists.len(), "artist"),
         pages::stage::isles::minutes(total_duration),
     ]
     .join(" · ");
-    state.songs = Arc::new(songs.iter().map(|s| s.id).collect());
-    state.albums = Arc::new(albums.iter().map(|a| a.id).collect());
-    state.library_rev += 1;
+    Library {
+        songs: songs.iter().map(|s| s.id).collect(),
+        albums: albums.iter().map(|a| a.id).collect(),
+        totals,
+        artist_count: seen_artists.len(),
+        orchestra: orch,
+    }
 }
 
 /// `msg`, once `wait` has passed.
@@ -277,13 +280,47 @@ fn after(wait: Duration, msg: AppMsg) -> Command<AppMsg> {
 /// How long lyrics moved by hand stay where they were left.
 const READ_FOR: Duration = Duration::from_secs(3);
 
-fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
+/// Whether what `msg` changes is all in signals, or not shown: the views that
+/// read it follow, and the rest of the app need not be built again.
+fn only_signals(msg: &AppMsg) -> bool {
     match msg {
-        AppMsg::Stage(StageMsg::Player(msg)) => return update(state, AppMsg::PlayerUi(msg)),
+        AppMsg::Player(_) | AppMsg::LyricsTick(_) | AppMsg::LyricsReturn => true,
+        AppMsg::PlayerUi(msg) | AppMsg::Stage(StageMsg::Player(msg)) => {
+            !matches!(msg, PlayerUiMsg::Expand | PlayerUiMsg::MiniHover(_))
+        }
+        AppMsg::Stage(msg) => matches!(
+            msg,
+            StageMsg::ToggleLike(_)
+                | StageMsg::PlaySongs { .. }
+                | StageMsg::LyricsWheel { .. }
+                | StageMsg::LyricsFollow
+                | StageMsg::LyricHeight(..)
+        ),
+        AppMsg::Platform(msg) => !matches!(
+            msg,
+            PlatformMessage::ColorSchemeChanged(_) | PlatformMessage::ButtonLayoutChanged(_)
+        ),
+        _ => false,
+    }
+}
+
+fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
+    let only_signals = only_signals(&msg);
+    let command = handle(state, msg);
+    if only_signals {
+        return Some(command.unwrap_or_default().with_recompose_only());
+    }
+    command
+}
+
+fn handle(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
+    match msg {
+        AppMsg::Stage(StageMsg::Player(msg)) => return handle(state, AppMsg::PlayerUi(msg)),
         AppMsg::Stage(StageMsg::ToggleLike(song)) => {
-            Arc::make_mut(&mut state.listening).toggle_like(song);
-            state.listening_rev += 1;
-            save_listening(&state.listening);
+            state
+                .listening
+                .update(|l| Arc::make_mut(l).toggle_like(song));
+            save_listening(&state.listening.get());
             return None;
         }
         AppMsg::Stage(StageMsg::Settings(msg)) => {
@@ -316,17 +353,11 @@ fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
         _ => {}
     }
     if let AppMsg::Stage(wheel @ StageMsg::LyricsWheel { .. }) = msg {
-        let before = state.stage.reading_song();
         state.stage.update(wheel);
         // One timer at a time: it waits again for as long as the wheel kept
         // turning.
         let timer = (!state.lyrics_return_pending).then(|| after(READ_FOR, AppMsg::LyricsReturn));
         state.lyrics_return_pending = true;
-        // Starting to read changes how the lines look; going on only moves
-        // them, which their column follows.
-        if state.stage.reading_song() == before {
-            return Some(timer.unwrap_or_default().with_recompose_only());
-        }
         return timer;
     }
     if let AppMsg::LyricsReturn = msg {
@@ -334,8 +365,8 @@ fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
             .stage
             .lyric_turned_at
             .map_or(READ_FOR, |at| at.elapsed());
-        if state.stage.reading_song().is_some() && since < READ_FOR {
-            return Some(after(READ_FOR - since, AppMsg::LyricsReturn).with_recompose_only());
+        if state.stage.reading_song.get().is_some() && since < READ_FOR {
+            return Some(after(READ_FOR - since, AppMsg::LyricsReturn));
         }
         state.lyrics_return_pending = false;
         state.stage.update(StageMsg::LyricsFollow);
@@ -351,30 +382,19 @@ fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
             .flatten();
     }
     if let AppMsg::Player(_) | AppMsg::PlayerUi(PlayerUiMsg::Seek(_)) = msg {
-        // A new state (play, pause, seek, another track) moves the
-        // lyrics' timer; a tick, or a state that only answers a volume
-        // change, just corrects the line.
-        let tick = match &msg {
-            AppMsg::Player(PlayerMsg::Tick(_)) => true,
-            AppMsg::Player(PlayerMsg::State(new)) => state.player.is_echo(new, position(state)),
-            _ => false,
+        // A play, a pause or a jump moves the lyrics' timer; a report of what
+        // was known only corrects the line.
+        const DRIFT: Duration = Duration::from_millis(100);
+        let was_playing = state.player.is_playing();
+        let jumped = match &msg {
+            AppMsg::Player(PlayerMsg::Tick(_)) => false,
+            AppMsg::Player(PlayerMsg::State(new)) => new.elapsed.abs_diff(position(state)) >= DRIFT,
+            _ => true,
         };
-        let before = shown_by_tick(state);
         apply(state, msg);
         state.reported_at = Instant::now();
-        let next_line = sync_lyrics(state, !tick);
-        // Most ticks only move the position, which its scopes follow.
-        if tick && shown_by_tick(state) == before {
-            return Some(next_line.unwrap_or_default().with_recompose_only());
-        }
-        return next_line;
-    }
-    // Only signals change.
-    if let AppMsg::PlayerUi(PlayerUiMsg::Scrub(_) | PlayerUiMsg::SetVolume(_))
-    | AppMsg::Platform(PlatformMessage::SetVolume(_)) = msg
-    {
-        apply(state, msg);
-        return Some(Command::recompose_only());
+        let replan = jumped || state.player.is_playing() != was_playing;
+        return sync_lyrics(state, replan);
     }
     if let AppMsg::Escape = msg {
         if state.current_page == Page::Stage && state.stage.can_dismiss() {
@@ -384,12 +404,6 @@ fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
     }
     apply(state, msg);
     None
-}
-
-/// What a tick can change besides the position: the views read these from the
-/// state, so a change needs them all rebuilt.
-fn shown_by_tick(state: &Supervisor) -> (u64, Option<Id>, Option<usize>) {
-    (state.listening_rev, state.lyrics_song, state.lyric_line)
 }
 
 /// Where the track is now: its last reported position, plus the time since
@@ -410,25 +424,32 @@ fn sync_lyrics(state: &mut Supervisor, replan: bool) -> Option<Command<AppMsg>> 
     let mut replan = replan;
     if state.lyrics_song != song {
         state.lyrics_song = song;
-        state.lyrics = song
-            .and_then(|id| state.orchestra.as_ref()?.get_song(&id))
-            .and_then(Lyrics::load)
-            .map(Arc::new);
+        let library = state.library.get();
+        state.lyrics.set(
+            song.and_then(|id| library.orchestra.get_song(&id))
+                .and_then(Lyrics::load)
+                .map(Arc::new),
+        );
         replan = true;
     }
-    let Some(lyrics) = state.lyrics.clone() else {
-        state.lyric_line = None;
+    let Some(lyrics) = state.lyrics.get() else {
+        state.lyric_line.set(None);
         return None;
     };
     let now = position(state);
-    state.lyric_pos = now;
     let line = lyrics.line_at(now);
-    if line != state.lyric_line {
-        state.lyric_line = line;
+    if line != state.lyric_line.get() {
+        state.lyric_line.set(line);
         state.stage.lyric_line_moved();
         replan = true;
     }
-    if !replan || !state.player.is_playing() {
+    if !replan {
+        return None;
+    }
+    // Words are lit from here to the next change on their own: moved at every
+    // tick, they would start over each time.
+    state.lyric_pos.set(now);
+    if !state.player.is_playing() {
         return None;
     }
     let next = lyrics.next_change(now)?;
@@ -456,9 +477,10 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 state.landing.log = None;
                 state.landing.is_indexing = true;
 
-                state.orchestra = Some(orch.clone());
                 state.scanning = None;
-                list_library(state);
+                state
+                    .library
+                    .set_unconditional(Arc::new(list_library(orch)));
                 state.current_page = Page::Stage;
             }
             OrchestraMsg::NeedIndexing => {
@@ -532,7 +554,7 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 state.player.elapsed.set(duration);
                 hear(state);
             }
-            PlayerMsg::State(mut snapshot) => {
+            PlayerMsg::State(snapshot) => {
                 let _ = state
                     .platform_sx
                     .send(PlatformCommand::State(snapshot.clone()));
@@ -540,14 +562,7 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 state.progress = snapshot.elapsed;
                 state.player.elapsed.set(snapshot.elapsed);
                 state.player.volume.set(snapshot.volume);
-                // The player lists the queue anew each time: the same list
-                // stays the same `Arc`, which the Queue isle's key compares.
-                if let Some(old) = &state.player.snapshot
-                    && old.up_next == snapshot.up_next
-                {
-                    snapshot.up_next = old.up_next.clone();
-                }
-                state.player.snapshot = Some(snapshot);
+                state.player.snapshot.set(Some(snapshot));
                 hear(state);
             }
         },
@@ -595,18 +610,19 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 PlayerUiMsg::PlayQueued(queue_id, kind) => {
                     send(GlobalPlayerCmd::PlayQueued { queue_id, kind })
                 }
-                PlayerUiMsg::ToggleShuffle => {
-                    if let Some(snapshot) = state.player.snapshot.as_mut() {
+                // Shown now rather than once the player has answered.
+                PlayerUiMsg::ToggleShuffle => state.player.snapshot.update(|snapshot| {
+                    if let Some(snapshot) = snapshot {
                         snapshot.is_shuffled = !snapshot.is_shuffled;
                         send(GlobalPlayerCmd::SetShuffle(snapshot.is_shuffled));
                     }
-                }
-                PlayerUiMsg::CycleLoop => {
-                    if let Some(snapshot) = state.player.snapshot.as_mut() {
+                }),
+                PlayerUiMsg::CycleLoop => state.player.snapshot.update(|snapshot| {
+                    if let Some(snapshot) = snapshot {
                         snapshot.loop_mode = snapshot.loop_mode.cycle();
                         send(GlobalPlayerCmd::SetLoopMode(snapshot.loop_mode));
                     }
-                }
+                }),
             }
         }
         AppMsg::Platform(platform_message) => {
@@ -657,13 +673,13 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
 fn app(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> {
     // The player layer is stacked above the pages; it lets the pointer
     // through except over the player itself.
-    let player = state.orchestra.as_ref().map(|orch| {
-        // On the stage, the Now playing isle stands for the mini player.
-        let mini_shown =
-            state.current_page != Page::Stage || !state.stage.on_stage(IsleKind::NowPlaying);
-        pages::player::render(&state.player, orch, state.theme, mini_shown)
-            .adapt(Supervisor::player, AppMsg::PlayerUi)
-    });
+    // On the stage, the Now playing isle stands for the mini player.
+    let mini_shown =
+        state.current_page != Page::Stage || !state.stage.on_stage(IsleKind::NowPlaying);
+    let (player, library, theme) = (state.player.clone(), state.library.clone(), state.theme);
+    let player =
+        scope(move || pages::player::render(&player, &library.get().orchestra, theme, mini_shown))
+            .adapt(Supervisor::player, AppMsg::PlayerUi);
 
     let content = container((pages(state), player))
         .style(
@@ -695,29 +711,22 @@ fn pages(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> 
 }
 
 fn render_page(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> {
-    // The stage needs a library; without one, show the landing.
     // Each page is boxed: inline, their view types are so large that a debug
     // build overflows the main thread's stack moving them around.
     switch! {
-        match (state.current_page, state.orchestra.as_ref()) {
-            (Page::Stage, Some(orch)) => pages::stage::render(
+        match state.current_page {
+            Page::Stage => pages::stage::render(
                 &state.stage,
                 &StageData {
-                    orchestra: orch,
-                    player: &state.player,
-                    lyrics: state.lyrics.as_ref(),
-                    lyric_line: state.lyric_line,
-                    lyric_pos: state.lyric_pos,
-                    songs: state.songs.clone(),
-                    albums: state.albums.clone(),
-                    library_rev: state.library_rev,
-                    library_totals: &state.library_totals,
-                    artist_count: state.artist_count,
-                    config: &state.config,
-                    listening: &state.listening,
-                    listening_rev: state.listening_rev,
-                    scanning: state.scanning.as_deref(),
+                    player: state.player.clone(),
+                    library: state.library.clone(),
+                    listening: state.listening.clone(),
+                    lyrics: state.lyrics.clone(),
+                    lyric_line: state.lyric_line.clone(),
+                    lyric_pos: state.lyric_pos.clone(),
                 },
+                &state.config,
+                state.scanning.as_deref(),
                 state.theme,
             )
             .adapt(Supervisor::stage, AppMsg::Stage).boxed(),
@@ -751,33 +760,29 @@ fn main() {
         progress_raw: Arc::new(AtomicU64::new(0)),
         current_page: Page::Landing,
         landing: LandingState::default(),
-        songs: Arc::default(),
-        albums: Arc::default(),
-        library_rev: 0,
-        library_totals: String::new(),
-        artist_count: 0,
-        player: PlayerState {
-            accent_fixed: !config.accent_from_cover,
-            ..PlayerState::default()
-        },
+        library: signal(Arc::new(list_library(Arc::new(Orchestra::new())))),
+        player: PlayerState::default(),
         stage: StageState::default(),
-        lyrics: None,
+        lyrics: Signal::default(),
         lyrics_song: None,
-        lyric_line: None,
-        lyric_pos: Duration::ZERO,
+        lyric_line: Signal::default(),
+        lyric_pos: Signal::default(),
         lyric_timer: 0,
         reported_at: Instant::now(),
         theme: theme_in_effect(&config, Theme::Dark),
         system_theme: Theme::Dark,
-        orchestra: None,
         config: config.clone(),
         scanning: None,
-        listening: Arc::new(Listening::load()),
-        listening_rev: 0,
+        listening: signal(Arc::new(Listening::load())),
         lyrics_return_pending: false,
         heard: None,
         output_device: None,
     };
+
+    orchestra_mgr
+        .player
+        .accent_fixed
+        .set(!config.accent_from_cover);
 
     let progress_ref = orchestra_mgr.progress_raw.clone();
     let _ = orchestra_mgr
