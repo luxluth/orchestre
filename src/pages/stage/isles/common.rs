@@ -383,9 +383,7 @@ pub(super) fn album_art(album: Option<&Album>, orch: &Orchestra, fg: Color) -> (
         .or_else(|| orch.get_cover(&Id::Unresolved));
     (
         cover.map(|c| c.get_path()).unwrap_or_default(),
-        cover
-            .and_then(|c| c.swatches.first())
-            .map_or(fg.with_alpha(20), |s| s.to_color()),
+        cover.and_then(|c| c.accent()).unwrap_or(fg.with_alpha(20)),
     )
 }
 

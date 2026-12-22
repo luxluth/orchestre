@@ -8,7 +8,7 @@ use std::{
 use bincode::{Decode, Encode};
 use lofty::picture::MimeType;
 
-use crate::orchestra::kmeans::Swatch;
+use crate::orchestra::kmeans::{self, Swatch};
 
 use super::Utils;
 
@@ -209,6 +209,12 @@ impl Cover {
             swatches: Vec::new(),
         }
     }
+
+    /// The color that stands for it, if its palette is known.
+    pub fn accent(&self) -> Option<mtk::Color> {
+        kmeans::accent(&self.swatches)
+    }
+
     pub fn get_path(&self) -> PathBuf {
         match self.id {
             Id::Unresolved => Utils::covers_dir().join(format!("__unresolved{}", self.ext)),
