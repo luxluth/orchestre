@@ -25,7 +25,7 @@ use mtk::{
     rgba,
     text_property::FontWeight,
     ui::{
-        DragPhase, EventKind, Motion, View, ViewAdaptExt, ViewEventExt, ViewStyleExt,
+        DragPhase, EventKind, Motion, Signal, View, ViewAdaptExt, ViewEventExt, ViewStyleExt,
         keyed::{keyed, keyed_sequence},
         presence,
         widgets::{
@@ -191,14 +191,12 @@ pub struct StageState {
     /// Now playing's lyrics wrap them at different widths.
     lyric_heights: HashMap<IsleId, (Id, Arc<Vec<f32>>)>,
     lyric_heights_rev: u64,
-    /// Lyrics moved by hand with the wheel: this song's, this far from
-    /// where they follow the song.
-    pub lyric_reading: Option<(Id, f32)>,
+    /// Lyrics moved by hand with the wheel, while they are. Only the column
+    /// holding the lines reads how far: a move leaves the lines as they are.
+    pub lyric_reading: Signal<Option<LyricReading>>,
     /// When the wheel last moved the lyrics: they follow the song again a
     /// while after.
     pub lyric_turned_at: Option<Instant>,
-    /// How the lyrics move to where they are placed next.
-    pub lyric_motion: LyricMotion,
     /// The touchpad's latest moves, for the glide once the fingers lift.
     lyric_strokes: Vec<(Instant, f32)>,
     /// Isles whose lines were just measured: they place them at once, the
@@ -237,9 +235,8 @@ impl StageState {
             moving: None,
             lyric_heights: HashMap::new(),
             lyric_heights_rev: 0,
-            lyric_reading: None,
+            lyric_reading: Signal::default(),
             lyric_turned_at: None,
-            lyric_motion: LyricMotion::Spring,
             lyric_strokes: Vec::new(),
             lyric_snap: HashSet::new(),
             adding: false,
@@ -387,11 +384,19 @@ pub enum StageMsg {
     Dismiss,
 }
 
-/// How lyrics move to their next place.
+/// Lyrics read by hand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LyricReading {
+    pub song: Id,
+    /// How far they are from where they follow the song.
+    pub moved: f32,
+    /// How they get there.
+    pub motion: LyricMotion,
+}
+
+/// How lyrics read by hand move to their next place.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LyricMotion {
-    /// Following the song: a spring to the line being sung.
-    Spring,
     /// Under the fingers on a touchpad: no delay.
     Direct,
     /// A wheel's notch, or the touchpad's momentum: easing out over this
@@ -413,6 +418,11 @@ impl StageState {
     /// were measured.
     pub fn lyric_line_moved(&mut self) {
         self.lyric_snap.clear();
+    }
+
+    /// The song whose lyrics are read by hand.
+    pub fn reading_song(&self) -> Option<Id> {
+        self.lyric_reading.get_untracked().map(|r| r.song)
     }
 
     /// Whether this isle's lyrics take their next place at once.
@@ -725,10 +735,11 @@ impl StageState {
                 min,
                 max,
             } => {
-                let moved = match self.lyric_reading {
-                    Some((id, moved)) if id == song => moved,
-                    _ => 0.,
-                };
+                let moved = self
+                    .lyric_reading
+                    .get_untracked()
+                    .filter(|r| r.song == song)
+                    .map_or(0., |r| r.moved);
                 let now = Instant::now();
                 // As mtk's scroll views move: a touchpad follows the fingers,
                 // then glides on at their speed; a wheel's notch pushes, the
@@ -748,13 +759,15 @@ impl StageState {
                         .retain(|(at, _)| now.duration_since(*at) < STROKE_WINDOW);
                     (delta, LyricMotion::Direct)
                 };
-                self.lyric_reading = Some((song, (moved + by).clamp(min, max.max(min))));
-                self.lyric_motion = motion;
+                self.lyric_reading.set(Some(LyricReading {
+                    song,
+                    moved: (moved + by).clamp(min, max.max(min)),
+                    motion,
+                }));
                 self.lyric_turned_at = Some(now);
             }
             StageMsg::LyricsFollow => {
-                self.lyric_reading = None;
-                self.lyric_motion = LyricMotion::Spring;
+                self.lyric_reading.set(None);
                 self.lyric_snap.clear();
             }
             StageMsg::LyricHeight(isle, song, i, h) => {
@@ -1475,6 +1488,31 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wheel_moves_the_lyrics_within_bounds() {
+        let (layout, isles) = first_stage();
+        let mut state = StageState::with(layout, isles);
+        let wheel = |delta| StageMsg::LyricsWheel {
+            song: Id::Unresolved,
+            delta,
+            touchpad: true,
+            lifted: false,
+            min: -50.,
+            max: 20.,
+        };
+        let moved = |s: &StageState| s.lyric_reading.get_untracked().map(|r| r.moved);
+        assert_eq!(state.reading_song(), None);
+
+        state.update(wheel(-30.));
+        assert_eq!(state.reading_song(), Some(Id::Unresolved));
+        assert_eq!(moved(&state), Some(-30.));
+        state.update(wheel(-30.));
+        assert_eq!(moved(&state), Some(-50.));
+
+        state.update(StageMsg::LyricsFollow);
+        assert_eq!(state.reading_song(), None);
+    }
 
     #[test]
     fn the_last_isle_cannot_be_closed() {

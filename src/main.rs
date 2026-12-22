@@ -316,22 +316,26 @@ fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
         _ => {}
     }
     if let AppMsg::Stage(wheel @ StageMsg::LyricsWheel { .. }) = msg {
+        let before = state.stage.reading_song();
         state.stage.update(wheel);
         // One timer at a time: it waits again for as long as the wheel kept
         // turning.
-        if state.lyrics_return_pending {
-            return None;
-        }
+        let timer = (!state.lyrics_return_pending).then(|| after(READ_FOR, AppMsg::LyricsReturn));
         state.lyrics_return_pending = true;
-        return Some(after(READ_FOR, AppMsg::LyricsReturn));
+        // Starting to read changes how the lines look; going on only moves
+        // them, which their column follows.
+        if state.stage.reading_song() == before {
+            return Some(timer.unwrap_or_default().with_recompose_only());
+        }
+        return timer;
     }
     if let AppMsg::LyricsReturn = msg {
         let since = state
             .stage
             .lyric_turned_at
             .map_or(READ_FOR, |at| at.elapsed());
-        if state.stage.lyric_reading.is_some() && since < READ_FOR {
-            return Some(after(READ_FOR - since, AppMsg::LyricsReturn));
+        if state.stage.reading_song().is_some() && since < READ_FOR {
+            return Some(after(READ_FOR - since, AppMsg::LyricsReturn).with_recompose_only());
         }
         state.lyrics_return_pending = false;
         state.stage.update(StageMsg::LyricsFollow);
@@ -339,7 +343,7 @@ fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
     }
     if let AppMsg::PlayerUi(PlayerUiMsg::Seek(_)) = msg {
         // A seek, from a lyric line or the timeline, goes back to following.
-        state.stage.lyric_reading = None;
+        state.stage.lyric_reading.set(None);
     }
     if let AppMsg::LyricsTick(timer) = msg {
         return (timer == state.lyric_timer)
