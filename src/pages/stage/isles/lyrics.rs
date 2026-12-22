@@ -320,11 +320,10 @@ fn synced_lines(
 /// The isle's background over the first and last stretch of lines, so they
 /// fade into it rather than being cut.
 fn fade(room: Room, top: bool) -> impl View<StageState, Message = StageMsg> + use<> {
-    let edge = if top {
-        PositionStrategy::absolute().top(0.).left(0.).right(0.)
-    } else {
-        PositionStrategy::absolute().bottom(0.).left(0.).right(0.)
-    };
+    // A pixel past the edge: a box's own edge is softened, and the text would
+    // show through its last row.
+    let edge = PositionStrategy::absolute().left(0.).right(0.);
+    let edge = if top { edge.top(-1.) } else { edge.bottom(-1.) };
     spacer().style(
         Style::new()
             .position(edge)
