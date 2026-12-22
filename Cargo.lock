@@ -667,7 +667,7 @@ checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
 dependencies = [
  "serde",
  "termcolor",
- "unicode-width 0.2.3",
+ "unicode-width 0.1.14",
 ]
 
 [[package]]
@@ -2559,7 +2559,7 @@ dependencies = [
 [[package]]
 name = "mtk-layout"
 version = "0.1.0-beta.4"
-source = "git+https://github.com/luxluth/mtk.git?branch=master#c65e3fb044473ccba9ad7479eb385bca5d91198e"
+source = "git+https://github.com/luxluth/mtk.git?branch=master#056db1fcdbce28f0b1067bef8147a90babc282ba"
 dependencies = [
  "taffy",
 ]
@@ -2567,7 +2567,7 @@ dependencies = [
 [[package]]
 name = "mtk-macro"
 version = "0.1.0-beta.4"
-source = "git+https://github.com/luxluth/mtk.git?branch=master#c65e3fb044473ccba9ad7479eb385bca5d91198e"
+source = "git+https://github.com/luxluth/mtk.git?branch=master#056db1fcdbce28f0b1067bef8147a90babc282ba"
 dependencies = [
  "quote",
  "syn 3.0.10",
@@ -2576,7 +2576,7 @@ dependencies = [
 [[package]]
 name = "mtk-rs"
 version = "0.1.0-beta.4"
-source = "git+https://github.com/luxluth/mtk.git?branch=master#c65e3fb044473ccba9ad7479eb385bca5d91198e"
+source = "git+https://github.com/luxluth/mtk.git?branch=master#056db1fcdbce28f0b1067bef8147a90babc282ba"
 dependencies = [
  "accesskit",
  "bytemuck",
