@@ -3,14 +3,14 @@
 use std::{path::PathBuf, time::Duration};
 
 use mtk::{
-    AlignItems, Color, Edges, JustifyContent, ObjectFit, Overflow, ScrollbarStyle, Size, Style,
+    AlignItems, Color, Edges, Ellipsis, JustifyContent, ObjectFit, ScrollbarStyle, Size, Style,
     SvgData, TextStyle, TransitionProperty,
     animation::Curve,
     text_property::{Alignment, FontWeight},
     ui::{
         BoxedViewExt, EventKind, View, ViewEventExt, ViewStyleExt,
         keyed::{keyed, keyed_sequence},
-        widgets::{async_image, column, container, rich_text, row, svg, text},
+        widgets::{async_image, column, rich_text, row, svg, text},
     },
 };
 
@@ -43,13 +43,13 @@ pub(super) fn style_text(size: f32, weight: FontWeight, color: Color) -> TextSty
         .wrap(false)
 }
 
-/// One line of text, cut at the body's edge rather than wrapped.
+/// One line of text, shortened at the body's edge rather than wrapped.
 pub(super) fn line(s: &str, style: TextStyle) -> impl View<StageState, Message = StageMsg> + use<> {
-    container((text(s).style(Style::new().set_text_style(style)),)).style(
+    text(s).style(
         Style::new()
+            .set_text_style(style.ellipsis(Ellipsis::End))
             .width(Size::Fill)
-            .flex_shrink(0.)
-            .overflow(Overflow::Hidden),
+            .flex_shrink(0.),
     )
 }
 
@@ -108,17 +108,17 @@ pub(super) fn scrollbar(fg: Color) -> ScrollbarStyle {
     }
 }
 
-/// A cell of a row, cut at its width.
+/// A cell of a row, shortened to its width.
 pub(super) fn cell(
     s: &str,
     width: Size,
     style: TextStyle,
 ) -> impl View<StageState, Message = StageMsg> + use<> {
-    container((text(s).style(Style::new().set_text_style(style)),)).style(
+    text(s).style(
         Style::new()
+            .set_text_style(style.ellipsis(Ellipsis::End))
             .flex_shrink(if width == Size::Fill { 1. } else { 0. })
-            .width(width)
-            .overflow(Overflow::Hidden),
+            .width(width),
     )
 }
 
@@ -152,11 +152,11 @@ pub(super) fn links(
         joined.push_str(&name);
         msgs.push(msg);
     }
-    container((rich_text(joined)
+    rich_text(joined)
         .spans(spans)
-        .text_style(style.wrap(false))
-        .on_span_click(move |i, _| msgs.get(i).cloned()),))
-    .style(Style::new().flex_shrink(1.).overflow(Overflow::Hidden))
+        .text_style(style.wrap(false).ellipsis(Ellipsis::End))
+        .on_span_click(move |i, _| msgs.get(i).cloned())
+        .style(Style::new().flex_shrink(1.))
 }
 
 /// Each artist of `ids`, as a link that opens them.

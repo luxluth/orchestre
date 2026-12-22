@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use mtk::{
-    AlignItems, Color, Edges, Overflow, Size, Style, TextStyle, TransitionProperty,
+    AlignItems, Color, Edges, Size, Style, TextStyle, TransitionProperty,
     animation::Curve,
     text_property::{Alignment, FontWeight},
     ui::{
@@ -148,12 +148,7 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
                         artist_links(&artist_ids, &orchestra, from),
                         style_text(12., FontWeight::NORMAL, dim(150)),
                     ),))
-                    .style(
-                        Style::new()
-                            .width(Size::px(column_w))
-                            .flex_shrink(0.)
-                            .overflow(Overflow::Hidden),
-                    )
+                    .style(Style::new().width(Size::px(column_w)).flex_shrink(0.))
                 }),
                 show_album.then(|| {
                     opener(
@@ -236,10 +231,6 @@ fn opener(
     style: TextStyle,
     open: Option<StageMsg>,
 ) -> impl View<StageState, Message = StageMsg> + use<> {
-    container((link(s, style, open.unwrap_or(StageMsg::Dismiss)),)).style(
-        Style::new()
-            .width(Size::px(width))
-            .flex_shrink(0.)
-            .overflow(Overflow::Hidden),
-    )
+    container((link(s, style, open.unwrap_or(StageMsg::Dismiss)),))
+        .style(Style::new().width(Size::px(width)).flex_shrink(0.))
 }

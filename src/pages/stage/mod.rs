@@ -19,7 +19,7 @@ use std::{
 };
 
 use mtk::{
-    AlignItems, BoxShadow, CursorIcon, Edges, Lens, ObjectFit, Overflow, PointerEvents,
+    AlignItems, BoxShadow, CursorIcon, Edges, Ellipsis, Lens, ObjectFit, Overflow, PointerEvents,
     PositionStrategy, Size, Style, SvgData, TextStyle, TransitionProperty,
     animation::{Curve, Keyframes},
     rgba,
@@ -981,7 +981,8 @@ fn isle_view(
                     .font_size(11.)
                     .font_family(Iosevka.name())
                     .color(fg.with_alpha(110))
-                    .wrap(false),
+                    .wrap(false)
+                    .ellipsis(Ellipsis::End),
             ),
         ),
     ))

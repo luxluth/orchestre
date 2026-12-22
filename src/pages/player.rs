@@ -12,7 +12,7 @@ use mtk::{
         Derived, EventKind, Signal, View, ViewEventExt, derived,
         morph::morphable,
         scope, signal,
-        widgets::{async_image, container, row, spacer, svg, text},
+        widgets::{async_image, container, row, spacer, svg},
     },
 };
 
@@ -25,6 +25,7 @@ use crate::{
         track::Id,
     },
     pages::Theme,
+    widgets::marquee::marquee,
 };
 
 #[derive(Lens, Clone, Debug)]
@@ -341,17 +342,16 @@ fn title_text(
 ) -> impl View<PlayerState, Message = PlayerUiMsg> + use<> {
     morphable(
         "player-title",
-        text(title).style(
-            Style::new().width(width).set_text_style(
-                TextStyle::new()
-                    .font_size(size)
-                    .font_weight(weight)
-                    .font_family(InterVariable.name())
-                    .alignment(alignment)
-                    .color(color)
-                    .wrap(false),
-            ),
-        ),
+        marquee(
+            title,
+            TextStyle::new()
+                .font_size(size)
+                .font_weight(weight)
+                .font_family(InterVariable.name())
+                .alignment(alignment)
+                .color(color),
+        )
+        .width(width),
     )
 }
 
@@ -406,7 +406,8 @@ fn mini(
         fill_layer(Style::new()),
     );
 
-    let title = container((title_text(
+    // A row, for a long title to be given less room than it asks for.
+    let title = row((title_text(
         &np.title,
         13.,
         FontWeight::MEDIUM,
@@ -418,7 +419,6 @@ fn mini(
         Style::new()
             .max_width(180.)
             .flex_shrink(0.)
-            .overflow(Overflow::Hidden)
             .padding(Edges::all(0.).left(10.).right(14.)),
     );
 

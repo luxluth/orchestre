@@ -30,7 +30,7 @@ use crate::{
         },
         stage::{IsleKind, StageMsg, StageState, layout::IsleId},
     },
-    widgets::scrubber::scrubber,
+    widgets::{marquee::marquee, scrubber::scrubber},
 };
 
 const TIMELINE_H: f32 = 22.;
@@ -434,7 +434,7 @@ fn credits(
     let dot = (artist.is_some() && album.is_some())
         .then(|| text("·").style(Style::new().set_text_style(by.clone()).flex_shrink(0.)));
     column((
-        line(&np.title, style_text(size, FontWeight::BOLD, fg)),
+        marquee(&np.title, style_text(size, FontWeight::BOLD, fg)).width(Size::Fill),
         row((artist, dot, album)).style(
             Style::new()
                 .width(Size::Fill)
