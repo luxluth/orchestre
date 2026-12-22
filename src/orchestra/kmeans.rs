@@ -41,6 +41,20 @@ pub fn accent(palette: &[Swatch]) -> Option<Color> {
         .map(|s| s.to_color())
 }
 
+/// The color to set a cover on. White around a picture is only paper, but the
+/// dark is part of its mood: when it is what there is most of, it goes on
+/// around the cover. Otherwise it is the [`accent`].
+pub fn backdrop(palette: &[Swatch]) -> Option<Color> {
+    /// The OKLCH lightness under which a color is dark.
+    const DARK: f32 = 0.35;
+    palette
+        .iter()
+        .max_by(|a, b| a.percentage.total_cmp(&b.percentage))
+        .map(|s| s.to_color())
+        .filter(|c| c.to_oklch().0 < DARK)
+        .or_else(|| accent(palette))
+}
+
 pub fn extract_album_palette<P: AsRef<Path>>(
     path: P,
     k: usize,
@@ -98,8 +112,8 @@ pub fn extract_album_palette<P: AsRef<Path>>(
 mod tests {
     use super::*;
 
-    fn accent_of(palette: &[(u8, u8, u8, f32)]) -> (u8, u8, u8) {
-        let palette: Vec<Swatch> = palette
+    fn palette(swatches: &[(u8, u8, u8, f32)]) -> Vec<Swatch> {
+        swatches
             .iter()
             .map(|&(r, g, b, percentage)| Swatch {
                 r,
@@ -107,10 +121,32 @@ mod tests {
                 b,
                 percentage,
             })
-            .collect();
+            .collect()
+    }
+
+    fn accent_of(swatches: &[(u8, u8, u8, f32)]) -> (u8, u8, u8) {
+        let palette = palette(swatches);
         let color = accent(&palette).unwrap();
         let picked = palette.iter().find(|s| s.to_color() == color).unwrap();
         (picked.r, picked.g, picked.b)
+    }
+
+    #[test]
+    fn a_dark_cover_is_set_on_its_dark() {
+        // A night sky, and the warm light under it.
+        let night = palette(&[
+            (21, 18, 18, 51.0),
+            (134, 110, 74, 17.0),
+            (79, 59, 44, 13.0),
+            (114, 114, 113, 10.0),
+            (200, 191, 184, 9.0),
+        ]);
+        assert_eq!(backdrop(&night), Some(rgb!(21, 18, 18)));
+        assert_eq!(accent(&night), Some(rgb!(134, 110, 74)));
+        // A blue disc on white: the white is not kept.
+        let disc = palette(&[(254, 254, 254, 60.0), (18, 36, 176, 40.0)]);
+        assert_eq!(backdrop(&disc), Some(rgb!(18, 36, 176)));
+        assert_eq!(backdrop(&[]), None);
     }
 
     #[test]

@@ -215,6 +215,11 @@ impl Cover {
         kmeans::accent(&self.swatches)
     }
 
+    /// The color to set it on, if its palette is known.
+    pub fn backdrop(&self) -> Option<mtk::Color> {
+        kmeans::backdrop(&self.swatches)
+    }
+
     pub fn get_path(&self) -> PathBuf {
         match self.id {
             Id::Unresolved => Utils::covers_dir().join(format!("__unresolved{}", self.ext)),

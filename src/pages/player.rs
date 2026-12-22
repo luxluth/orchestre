@@ -140,7 +140,7 @@ pub struct NowPlaying {
     /// Bitrate and format, as `320 kbps · MP3`.
     pub format: String,
     pub cover: PathBuf,
-    /// The cover's accent color, the full view's background, and the text
+    /// The color to set the cover on, the full view's background, and the text
     /// color that reads on it (as on the album page).
     pub bg: Color,
     pub fg: Color,
@@ -165,13 +165,12 @@ pub fn now_playing(state: &PlayerState, orchestra: &Orchestra) -> Option<NowPlay
         .collect::<Vec<_>>()
         .join(", ");
 
+    let fixed = state.accent_fixed.get().then_some(FIXED_ACCENT);
+    let accent = fixed.or_else(|| cover.accent()).unwrap_or(FIXED_ACCENT);
     // Always white on the cover's color: the color is darkened until white
     // reads on it.
-    let accent = cover
-        .accent()
-        .filter(|_| !state.accent_fixed.get())
-        .unwrap_or(FIXED_ACCENT);
-    let bg = under_white(accent);
+    let backdrop = fixed.or_else(|| cover.backdrop()).unwrap_or(FIXED_ACCENT);
+    let bg = under_white(backdrop);
     let fg = clr!(white);
 
     let codec = song
