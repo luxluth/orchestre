@@ -14,8 +14,8 @@ use mtk::{
 use super::{
     Body, Room, StageData,
     common::{
-        album_art, album_strip, artist_albums, button, heading, line, minutes, note, plays_text,
-        plural, scrollbar, small_cover, style_text, track_row,
+        album_art, album_strip, artist_albums, artist_songs, button, heading, line, minutes, note,
+        plays_text, plural, scrollbar, small_cover, style_text, track_row,
     },
 };
 use crate::{
@@ -27,7 +27,11 @@ use crate::{
     },
     pages::{
         TimeFormat,
-        stage::{StageMsg, layout::IsleId, menu::with_menu},
+        stage::{
+            StageMsg,
+            layout::IsleId,
+            menu::{Subject, with_menu},
+        },
     },
 };
 
@@ -51,12 +55,7 @@ pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
         let Some(artist) = orch.get_artist(&id) else {
             return note("Artist not found", None, fg);
         };
-        let songs: Vec<&Song> = library
-            .songs
-            .iter()
-            .filter_map(|s| orch.get_song(s))
-            .filter(|s| s.artists.contains(&id))
-            .collect();
+        let songs = artist_songs(id, &library);
         let ids: Arc<Vec<Id>> = Arc::new(songs.iter().map(|s| s.id).collect());
         let albums = artist_albums(id, &library.albums, orch);
         let total = songs.iter().map(|s| s.duration).sum();
@@ -161,8 +160,7 @@ pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
                             shuffle: false,
                         },
                     ),
-                    song.id,
-                    None,
+                    Subject::Track(song.id),
                     from,
                 ),
             )
@@ -240,8 +238,7 @@ fn most_played(
                         shuffle: false,
                     },
                 ),
-                song.id,
-                None,
+                Subject::Track(song.id),
                 from,
             ),
         )

@@ -14,7 +14,7 @@ use mtk::{
     },
 };
 
-use super::Body;
+use super::{Body, Library};
 use crate::{
     fonts::Font::{InterVariable, Iosevka},
     orchestra::{
@@ -23,7 +23,11 @@ use crate::{
     },
     pages::{
         player::PlayerUiMsg,
-        stage::{IsleKind, StageMsg, StageState, layout::IsleId},
+        stage::{
+            IsleKind, StageMsg, StageState,
+            layout::IsleId,
+            menu::{Subject, with_menu},
+        },
     },
 };
 
@@ -328,34 +332,38 @@ pub(super) fn album_strip(
         let id = album.id;
         keyed(
             id,
-            column((
-                small_cover(path, tint, side),
-                cell(
-                    &album.name,
-                    Size::Fill,
-                    style_text(11., FontWeight::SEMI_BOLD, fg),
-                ),
-                year.map(|y| {
+            with_menu(
+                column((
+                    small_cover(path, tint, side),
                     cell(
-                        &y,
+                        &album.name,
                         Size::Fill,
-                        style_text(10.5, FontWeight::NORMAL, fg.with_alpha(120)),
-                    )
+                        style_text(11., FontWeight::SEMI_BOLD, fg),
+                    ),
+                    year.map(|y| {
+                        cell(
+                            &y,
+                            Size::Fill,
+                            style_text(10.5, FontWeight::NORMAL, fg.with_alpha(120)),
+                        )
+                    }),
+                ))
+                .style(
+                    Style::new()
+                        .width(Size::px(side))
+                        .gap(2.)
+                        .on_hover(|s| s.opacity(0.85))
+                        .transition(TransitionProperty::Opacity, 120., Curve::ease_out()),
+                )
+                .on_event(EventKind::Click, move |_| {
+                    Some(StageMsg::Open {
+                        kind: IsleKind::Album(id),
+                        from,
+                    })
                 }),
-            ))
-            .style(
-                Style::new()
-                    .width(Size::px(side))
-                    .gap(2.)
-                    .on_hover(|s| s.opacity(0.85))
-                    .transition(TransitionProperty::Opacity, 120., Curve::ease_out()),
-            )
-            .on_event(EventKind::Click, move |_| {
-                Some(StageMsg::Open {
-                    kind: IsleKind::Album(id),
-                    from,
-                })
-            }),
+                Subject::Album(id),
+                from,
+            ),
         )
     }));
     row(items).style(
@@ -400,6 +408,27 @@ pub(super) fn artist_albums<'a>(
         .collect();
     albums.sort_by_key(|a| a.date.map(|d| (d.year, d.month, d.day)));
     albums
+}
+
+/// An album's songs in their order on the record: disc, then track.
+pub fn album_songs<'a>(album: &Album, orchestra: &'a Orchestra) -> Vec<&'a Song> {
+    let mut songs: Vec<&Song> = album
+        .songs
+        .iter()
+        .filter_map(|id| orchestra.get_song(id))
+        .collect();
+    songs.sort_by_key(|s| (s.disc, s.track));
+    songs
+}
+
+/// An artist's tracks, newest in the library first.
+pub fn artist_songs(artist: Id, library: &Library) -> Vec<&Song> {
+    library
+        .songs
+        .iter()
+        .filter_map(|id| library.orchestra.get_song(id))
+        .filter(|s| s.artists.contains(&artist))
+        .collect()
 }
 
 /// Whether `hay` holds the search, ignoring case. An empty search matches.

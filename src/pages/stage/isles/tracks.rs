@@ -24,7 +24,10 @@ use crate::{
     orchestra::track::{Id, Song},
     pages::{
         TimeFormat,
-        stage::{IsleKind, StageMsg, StageState, menu::with_menu},
+        stage::{
+            IsleKind, StageMsg, StageState,
+            menu::{Subject, with_menu},
+        },
     },
 };
 
@@ -198,7 +201,7 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
                     shuffle: false,
                 })
             });
-            with_menu(track, id, None, from)
+            with_menu(track, Subject::Track(id), from)
         })
         .buffer(6)
         .scrollbar(scrollbar(fg))

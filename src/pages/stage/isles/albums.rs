@@ -20,7 +20,10 @@ use crate::{
     orchestra::track::{Album, Id},
     pages::{
         player::FLIGHT,
-        stage::{IsleKind, StageMsg},
+        stage::{
+            IsleKind, StageMsg,
+            menu::{Subject, with_menu},
+        },
     },
 };
 
@@ -146,7 +149,7 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
                                 .map_or(String::new(), |a| a.name.clone()),
                         };
                         let (path, tint) = album_art(album, &orch, fg);
-                        column((
+                        let tile = column((
                             async_image(path).fit(ObjectFit::Cover).style(
                                 Style::new()
                                     .width(Size::px(side))
@@ -177,8 +180,8 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
                                 kind: IsleKind::Album(id),
                                 from,
                             })
-                        })
-                        .boxed()
+                        });
+                        with_menu(tile, Subject::Album(id), from).boxed()
                     }
                     Tile::Year(y) => group_tile(
                         &if y > 0 {
@@ -194,7 +197,7 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
                         let name = orch
                             .get_artist(&id)
                             .map_or(String::new(), |a| a.name.clone());
-                        group_tile(
+                        let tile = group_tile(
                             &name,
                             Some(StageMsg::Open {
                                 kind: IsleKind::Artist(id),
@@ -202,7 +205,8 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
                             }),
                             side,
                             fg,
-                        )
+                        );
+                        with_menu(tile, Subject::Artist(id), from).boxed()
                     }
                     Tile::Gap(_) => spacer().style(Style::new().width(Size::px(side))).boxed(),
                 };

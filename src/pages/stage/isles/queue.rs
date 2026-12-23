@@ -11,7 +11,11 @@ use super::{
     Body, Room, StageData,
     common::{album_art, artists_of, minutes, note, player, scrollbar, small_cover, track_row},
 };
-use crate::pages::{TimeFormat, player::PlayerUiMsg, stage::menu::with_menu};
+use crate::pages::{
+    TimeFormat,
+    player::PlayerUiMsg,
+    stage::menu::{Subject, with_menu},
+};
 
 const QUEUE_ROW: f32 = 48.;
 
@@ -67,8 +71,8 @@ pub(super) fn body(room: Room, data: &StageData) -> Body {
                     fg,
                     player(PlayerUiMsg::PlayQueued(item.queue_id, kind)),
                 );
-                let queued = Some((item.queue_id, kind));
-                container((with_menu(track, item.song_id, queued, from),)).style(
+                let queued = Subject::Queued(item, kind);
+                container((with_menu(track, queued, from),)).style(
                     Style::new()
                         .width(Size::Fill)
                         .height(Size::px(QUEUE_ROW))

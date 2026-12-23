@@ -38,7 +38,7 @@ use mtk::{
 
 use self::isles::{Room, StageData};
 use self::layout::{COLS, Cells, Column, Gutter, IsleId, Layout, ROWS, Side, Slot};
-use self::menu::TrackMenu;
+use self::menu::Menu;
 use crate::{
     fonts::Font::{InterVariable, Iosevka},
     icons,
@@ -186,8 +186,8 @@ pub struct StageState {
     pub adding: bool,
     /// The settings panel is open.
     pub settings: bool,
-    /// The track the menu is for, or was last.
-    menu: Option<TrackMenu>,
+    /// The menu of a track, an album or an artist, or the last one there was.
+    menu: Option<Menu>,
     menu_open: bool,
     /// What the search field holds: every lens shows only what matches it.
     pub query: String,
@@ -346,8 +346,8 @@ pub enum StageMsg {
     Player(PlayerUiMsg),
     /// Opens or closes the settings panel.
     ToggleSettings,
-    /// A track was right-clicked.
-    OpenMenu(TrackMenu),
+    /// A track, an album or an artist was right-clicked.
+    OpenMenu(Menu),
     CloseMenu,
     /// An item of the menu was clicked: closes it, and does this.
     Pick(Box<StageMsg>),
@@ -392,8 +392,8 @@ pub enum StageMsg {
     LyricsFollow,
     /// Steps back one level in the floating isle stack.
     Back,
-    /// Escape: puts back an isle being moved, else closes a track's menu, the
-    /// add menu or settings, else steps back in the floating stack, else folds the grown
+    /// Escape: puts back an isle being moved, else closes the menu, the add
+    /// menu or settings, else steps back in the floating stack, else folds the grown
     /// isle back.
     Dismiss,
 }
@@ -1524,7 +1524,7 @@ pub fn render(
 
     container((
         // First, to take the click that closes it before what is under it.
-        menu::track_menu(state, data, theme),
+        menu::view(state, data, theme),
         column((top_bar(state, data, theme), stage)).style(fill()),
         menu,
         settings,
@@ -1567,14 +1567,13 @@ mod tests {
     }
 
     #[test]
-    fn escape_closes_a_track_menu_before_the_isle_under_it() {
+    fn escape_closes_the_menu_before_the_isle_under_it() {
         let (layout, isles) = first_stage();
         let mut stage = StageState::with(layout, isles);
         let isle = stage.isles[0].id;
         stage.update(StageMsg::ToggleExpand(isle));
-        stage.update(StageMsg::OpenMenu(TrackMenu {
-            song: Id::Unresolved,
-            queued: None,
+        stage.update(StageMsg::OpenMenu(Menu {
+            of: menu::Subject::Track(Id::Unresolved),
             from: isle,
             at: (0., 0.),
         }));

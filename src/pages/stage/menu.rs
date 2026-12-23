@@ -1,5 +1,8 @@
-//! The menu of a track, opened with a right click on its row. There is one for
-//! the whole stage, drawn over it: the rows only say which track it is for.
+//! The menu of a track, an album or an artist, opened with a right click on it.
+//! There is one for the whole stage, drawn over it: what is clicked only says
+//! what the menu is for.
+
+use std::sync::Arc;
 
 use mtk::{
     AlignItems, BoxShadow, Color, Edges, Ellipsis, PointerEvents, Size, Style, TransitionProperty,
@@ -14,44 +17,55 @@ use mtk::{
 };
 use uuid::Uuid;
 
-use super::{IsleKind, StageMsg, StageState, icon, isles::StageData, label, layout::IsleId};
+use super::{
+    IsleKind, StageMsg, StageState, icon,
+    isles::{StageData, album_songs, artist_songs},
+    label,
+    layout::IsleId,
+};
 use crate::{
     icons,
     orchestra::{
-        audio::QueueKind,
-        track::{Id, Song},
+        audio::{QueueItem, QueueKind},
+        track::Id,
     },
     pages::{Theme, player::PlayerUiMsg},
 };
 
 const WIDTH: f32 = 200.;
 
+/// What a menu is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Subject {
+    Track(Id),
+    /// A track at its place in the queue.
+    Queued(QueueItem, QueueKind),
+    Album(Id),
+    Artist(Id),
+}
+
 /// What the menu is for, and where it opens.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TrackMenu {
-    pub song: Id,
-    /// Its place in the queue, when that is where it was clicked.
-    pub queued: Option<(Uuid, QueueKind)>,
-    /// The isle its row is in.
+pub struct Menu {
+    pub of: Subject,
+    /// The isle that was clicked in.
     pub from: IsleId,
     /// The pointer, in the window.
     pub at: (f32, f32),
 }
 
-/// Opens the track's menu on a right click on `row`.
+/// Opens the menu of `of` on a right click on `view`.
 pub(super) fn with_menu<V>(
-    row: V,
-    song: Id,
-    queued: Option<(Uuid, QueueKind)>,
+    view: V,
+    of: Subject,
     from: IsleId,
 ) -> impl View<StageState, Message = StageMsg> + use<V>
 where
     V: View<StageState, Message = StageMsg>,
 {
-    row.on_right_click(move |_, mouse| {
-        Some(StageMsg::OpenMenu(TrackMenu {
-            song,
-            queued,
+    view.on_right_click(move |_, mouse| {
+        Some(StageMsg::OpenMenu(Menu {
+            of,
             from,
             at: mouse.pos(),
         }))
@@ -60,9 +74,9 @@ where
 
 type Item = BoxedView<StageState, StageMsg>;
 
-/// The menu, where it was opened. It holds the last track it was for while it
-/// fades out.
-pub(super) fn track_menu(
+/// The menu, where it was opened. It keeps what it was for while it fades
+/// out.
+pub(super) fn view(
     state: &StageState,
     data: &StageData,
     theme: Theme,
@@ -84,104 +98,151 @@ pub(super) fn track_menu(
         .duration_ms(120.)
 }
 
-fn items(menu: TrackMenu, state: &StageState, data: &StageData, fg: Color) -> Vec<Item> {
+fn items(menu: Menu, state: &StageState, data: &StageData, fg: Color) -> Vec<Item> {
     let library = data.library.get();
     let orchestra = &library.orchestra;
-    let Some(song) = orchestra.get_song(&menu.song) else {
-        return Vec::new();
-    };
-    let player = StageMsg::Player;
-    let item = |icon, name, msg| item(icon, name, fg, msg).boxed();
-
-    let mut items = match menu.queued {
-        Some((id, kind)) => {
-            let next = data.player.up_next.get();
-            let is_first = next.first().is_some_and(|(first, _)| first.queue_id == id);
-            let mut items = vec![item(
-                icons::PLAY,
-                "Play now",
-                player(PlayerUiMsg::PlayQueued(id, kind)),
-            )];
-            if !is_first {
-                items.push(item(
-                    icons::LIST_START,
-                    "Move to next",
-                    player(PlayerUiMsg::MoveToNext(id, kind)),
-                ));
-            }
-            items.push(item(
-                icons::LIST_X,
-                "Remove from queue",
-                player(PlayerUiMsg::Dequeue(id, kind)),
+    match menu.of {
+        Subject::Track(id) => {
+            let Some(song) = orchestra.get_song(&id) else {
+                return Vec::new();
+            };
+            let mut items = add_to_queue(vec![id], fg);
+            items.push(separator(fg));
+            items.push(like(id, data, fg));
+            items.extend(places(
+                song.album,
+                &song.artists,
+                menu.from,
+                state,
+                data,
+                fg,
             ));
             items
         }
-        None => vec![
-            item(
-                icons::LIST_START,
-                "Play next",
-                player(PlayerUiMsg::PlayNext(vec![song.id])),
-            ),
-            item(
-                icons::LIST_END,
-                "Add to queue",
-                player(PlayerUiMsg::Enqueue(vec![song.id])),
-            ),
-        ],
-    };
-
-    items.push(separator(fg));
-    items.push(if data.listening.get().liked(&song.id) {
-        item(icons::HEART_OFF, "Unlike", StageMsg::ToggleLike(song.id))
-    } else {
-        item(icons::HEART, "Like", StageMsg::ToggleLike(song.id))
-    });
-    items.extend(places(song, menu.from, state, data, fg));
-
-    if menu.queued.is_some() {
-        items.push(separator(fg));
-        items.push(item(
-            icons::TRASH,
-            "Clear queue",
-            player(PlayerUiMsg::ClearUpNext),
-        ));
+        Subject::Queued(queued, kind) => {
+            let Some(song) = orchestra.get_song(&queued.song_id) else {
+                return Vec::new();
+            };
+            let mut items = in_queue(queued.queue_id, kind, data, fg);
+            items.push(separator(fg));
+            items.push(like(song.id, data, fg));
+            items.extend(places(
+                song.album,
+                &song.artists,
+                menu.from,
+                state,
+                data,
+                fg,
+            ));
+            items.push(separator(fg));
+            let clear = StageMsg::Player(PlayerUiMsg::ClearUpNext);
+            items.push(item(icons::TRASH, "Clear queue", fg, clear));
+            items
+        }
+        Subject::Album(id) => {
+            let Some(album) = orchestra.get_album(&id) else {
+                return Vec::new();
+            };
+            let songs = album_songs(album, orchestra);
+            let mut items = play_all(songs.iter().map(|s| s.id).collect(), fg);
+            let artist = places(None, album.artist.as_slice(), menu.from, state, data, fg);
+            if !artist.is_empty() {
+                items.push(separator(fg));
+                items.extend(artist);
+            }
+            items
+        }
+        Subject::Artist(id) => {
+            let songs = artist_songs(id, &library);
+            play_all(songs.iter().map(|s| s.id).collect(), fg)
+        }
     }
+}
+
+/// Plays all of these, now or later.
+fn play_all(songs: Vec<Id>, fg: Color) -> Vec<Item> {
+    let all = Arc::new(songs.clone());
+    let play = |shuffle| StageMsg::PlaySongs {
+        songs: all.clone(),
+        start: 0,
+        shuffle,
+    };
+    let mut items = vec![
+        item(icons::PLAY, "Play", fg, play(false)),
+        item(icons::SHUFFLE, "Shuffle", fg, play(true)),
+        separator(fg),
+    ];
+    items.extend(add_to_queue(songs, fg));
     items
 }
 
-/// Its album and its artists, but for the one the row is already in.
-fn places(song: &Song, from: IsleId, state: &StageState, data: &StageData, fg: Color) -> Vec<Item> {
+fn add_to_queue(songs: Vec<Id>, fg: Color) -> Vec<Item> {
+    let next = StageMsg::Player(PlayerUiMsg::PlayNext(songs.clone()));
+    let last = StageMsg::Player(PlayerUiMsg::Enqueue(songs));
+    vec![
+        item(icons::LIST_START, "Play next", fg, next),
+        item(icons::LIST_END, "Add to queue", fg, last),
+    ]
+}
+
+/// What can be done with a track's place in the queue.
+fn in_queue(id: Uuid, kind: QueueKind, data: &StageData, fg: Color) -> Vec<Item> {
+    let player = StageMsg::Player;
+    let next = data.player.up_next.get();
+    let is_first = next.first().is_some_and(|(first, _)| first.queue_id == id);
+
+    let play = player(PlayerUiMsg::PlayQueued(id, kind));
+    let mut items = vec![item(icons::PLAY, "Play now", fg, play)];
+    if !is_first {
+        let first = player(PlayerUiMsg::MoveToNext(id, kind));
+        items.push(item(icons::LIST_START, "Move to next", fg, first));
+    }
+    let remove = player(PlayerUiMsg::Dequeue(id, kind));
+    items.push(item(icons::LIST_X, "Remove from queue", fg, remove));
+    items
+}
+
+fn like(song: Id, data: &StageData, fg: Color) -> Item {
+    let (icon, name) = if data.listening.get().liked(&song) {
+        (icons::HEART_OFF, "Unlike")
+    } else {
+        (icons::HEART, "Like")
+    };
+    item(icon, name, fg, StageMsg::ToggleLike(song))
+}
+
+/// An album and artists to go to, but for the one the click was already in.
+fn places(
+    album: Option<Id>,
+    artists: &[Id],
+    from: IsleId,
+    state: &StageState,
+    data: &StageData,
+    fg: Color,
+) -> Vec<Item> {
     let here = state.isles.iter().find(|i| i.id == from).map(|i| i.kind);
     let library = data.library.get();
     let open = |kind| StageMsg::Open { kind, from };
     let mut items = Vec::new();
 
-    if let Some(id) = song.album
-        && here != Some(IsleKind::Album(id))
+    if let Some(album) = album.map(IsleKind::Album)
+        && here != Some(album)
     {
-        let msg = open(IsleKind::Album(id));
-        items.push(item(icons::DISC_ALBUM, "Go to album", fg, msg).boxed());
+        items.push(item(icons::DISC_ALBUM, "Go to album", fg, open(album)));
     }
 
-    let artists: Vec<(&str, IsleKind)> = song
-        .artists
+    let artists: Vec<(&str, IsleKind)> = artists
         .iter()
-        .filter(|id| here != Some(IsleKind::Artist(**id)))
         .filter_map(|id| library.orchestra.get_artist(id))
         .map(|a| (a.name.as_str(), IsleKind::Artist(a.id)))
+        .filter(|(_, artist)| here != Some(*artist))
         .collect();
-    match artists.as_slice() {
-        [] => {}
-        [(_, artist)] => {
-            items.push(item(icons::MIC_VOCAL, "Go to artist", fg, open(*artist)).boxed())
-        }
-        // Which one is asked for by name.
-        several => items.extend(
-            several
-                .iter()
-                .map(|(name, artist)| item(icons::MIC_VOCAL, name, fg, open(*artist)).boxed()),
-        ),
-    }
+    // Among several, which one is asked for by name.
+    let alone = artists.len() == 1;
+    items.extend(artists.into_iter().map(|(name, artist)| {
+        let name = if alone { "Go to artist" } else { name };
+        item(icons::MIC_VOCAL, name, fg, open(artist))
+    }));
     items
 }
 
@@ -198,12 +259,7 @@ fn panel(items: Vec<Item>, theme: Theme) -> impl View<StageState, Message = Stag
     )
 }
 
-fn item(
-    glyph: &str,
-    name: &str,
-    fg: Color,
-    msg: StageMsg,
-) -> impl View<StageState, Message = StageMsg> + use<> {
+fn item(glyph: &str, name: &str, fg: Color, msg: StageMsg) -> Item {
     row((
         icon(glyph, fg.with_alpha(170), 14.),
         text(name).style(Style::new().set_text_style(
@@ -223,6 +279,7 @@ fn item(
     .on_event(EventKind::Click, move |_| {
         Some(StageMsg::Pick(Box::new(msg.clone())))
     })
+    .boxed()
 }
 
 fn separator(fg: Color) -> Item {

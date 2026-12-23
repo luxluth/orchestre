@@ -18,7 +18,10 @@ use super::{
 };
 use crate::{
     orchestra::{listening::Listening, track::Id},
-    pages::stage::{IsleKind, StageMsg},
+    pages::stage::{
+        IsleKind, StageMsg,
+        menu::{Subject, with_menu},
+    },
 };
 
 const ARTIST_ROW: f32 = 34.;
@@ -71,7 +74,7 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
                 let artist_name = orch
                     .get_artist(&id)
                     .map_or(String::new(), |a| a.name.clone());
-                container((track_row(
+                let artist = track_row(
                     spacer().style(Style::new().width(Size::px(0.))).boxed(),
                     &artist_name,
                     None,
@@ -83,8 +86,8 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
                         kind: IsleKind::Artist(id),
                         from,
                     },
-                ),))
-                .style(
+                );
+                container((with_menu(artist, Subject::Artist(id), from),)).style(
                     Style::new()
                         .width(Size::Fill)
                         .height(Size::px(ARTIST_ROW))
@@ -120,24 +123,22 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
                 _ => (13., FontWeight::NORMAL, 140),
             };
             let id = *id;
-            keyed(
-                id,
-                text(name(&id))
-                    .style(
-                        Style::new()
-                            .set_text_style(style_text(size, weight, fg.with_alpha(alpha)))
-                            .padding(Edges::symmetric(5., 2.))
-                            .corner_radius(6.)
-                            .on_hover(move |s| s.bg_color(fg.with_alpha(14)))
-                            .transition(TransitionProperty::Background, 120., Curve::ease_out()),
-                    )
-                    .on_event(EventKind::Click, move |_| {
-                        Some(StageMsg::Open {
-                            kind: IsleKind::Artist(id),
-                            from,
-                        })
-                    }),
-            )
+            let word = text(name(&id))
+                .style(
+                    Style::new()
+                        .set_text_style(style_text(size, weight, fg.with_alpha(alpha)))
+                        .padding(Edges::symmetric(5., 2.))
+                        .corner_radius(6.)
+                        .on_hover(move |s| s.bg_color(fg.with_alpha(14)))
+                        .transition(TransitionProperty::Background, 120., Curve::ease_out()),
+                )
+                .on_event(EventKind::Click, move |_| {
+                    Some(StageMsg::Open {
+                        kind: IsleKind::Artist(id),
+                        from,
+                    })
+                });
+            keyed(id, with_menu(word, Subject::Artist(id), from))
         }));
         scroll_view(
             row(words).style(

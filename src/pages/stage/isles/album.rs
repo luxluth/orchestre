@@ -14,20 +14,20 @@ use mtk::{
 use super::{
     Body, Room, StageData,
     common::{
-        album_art, album_strip, artist_albums, button, cell, heading, line, link, minutes, note,
-        plural, scrollbar, small_cover, style_text, track_row,
+        album_art, album_songs, album_strip, artist_albums, button, cell, heading, line, link,
+        minutes, note, plural, scrollbar, small_cover, style_text, track_row,
     },
 };
 use crate::{
     fonts::Font::Iosevka,
     icons,
-    orchestra::{
-        Orchestra,
-        track::{Album, Id, Song},
-    },
+    orchestra::track::{Album, Id},
     pages::{
         TimeFormat,
-        stage::{IsleKind, StageMsg, menu::with_menu},
+        stage::{
+            IsleKind, StageMsg,
+            menu::{Subject, with_menu},
+        },
     },
 };
 
@@ -151,8 +151,7 @@ pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
                             shuffle: false,
                         },
                     ),
-                    song.id,
-                    None,
+                    Subject::Track(song.id),
                     from,
                 ),
             )
@@ -220,17 +219,6 @@ pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
         }
     })
     .boxed()
-}
-
-/// An album's songs in their order on the record: disc, then track.
-fn album_songs<'a>(album: &Album, orchestra: &'a Orchestra) -> Vec<&'a Song> {
-    let mut songs: Vec<&Song> = album
-        .songs
-        .iter()
-        .filter_map(|id| orchestra.get_song(id))
-        .collect();
-    songs.sort_by_key(|s| (s.disc, s.track));
-    songs
 }
 
 /// A track's plays as a short bar, the album's most played being the
