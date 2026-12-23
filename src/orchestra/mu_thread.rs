@@ -22,7 +22,7 @@ pub enum MuCommand {
     Reindex,
     /// Changes the tags of these files, then re-indexes; answers with
     /// [`OrchestraMsg::TagsWritten`].
-    EditTags(Vec<PathBuf>, Edit),
+    EditTags(Vec<PathBuf>, Box<Edit>),
     /// Moves this file to the system's trash, then re-indexes; answers with
     /// [`OrchestraMsg::NotTrashed`] if it cannot.
     Trash(PathBuf),

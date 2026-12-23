@@ -90,6 +90,8 @@ enum Page {
     Stage,
 }
 
+const INITIAL_TITLE: &str = "Orchestre";
+
 #[derive(Lens)]
 pub struct Supervisor {
     current_page: Page,
@@ -133,6 +135,7 @@ pub struct Supervisor {
     pub heard: Option<Heard>,
     /// Platform specific audio output device
     pub output_device: Option<AudioOutput>,
+    window_title: String,
 }
 
 /// Takes the player's latest position toward a play of the current track,
@@ -311,10 +314,47 @@ fn only_signals(msg: &AppMsg) -> bool {
 fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
     let only_signals = only_signals(&msg);
     let command = handle(state, msg);
+    let command = match sync_title(state) {
+        Some(title) => Some(Command::batch(command.into_iter().chain([title]))),
+        None => command,
+    };
     if only_signals {
         return Some(command.unwrap_or_default().with_recompose_only());
     }
     command
+}
+
+fn sync_title(state: &mut Supervisor) -> Option<Command<AppMsg>> {
+    let library = state.library.get_untracked();
+    let song = state
+        .player
+        .song_id()
+        .and_then(|id| library.orchestra.get_song(&id));
+
+    let title = match song {
+        Some(song) => {
+            let artists: Vec<_> = song
+                .artists
+                .iter()
+                .filter_map(|artist| library.orchestra.get_artist(artist))
+                .map(|z| z.name.clone())
+                .collect();
+            let artists = artists.join(", ");
+            if artists.is_empty() {
+                song.title.clone()
+            } else {
+                format!("{artists} - {}", song.title)
+            }
+        }
+        None => INITIAL_TITLE.into(),
+    };
+
+    if title == state.window_title {
+        return None;
+    }
+
+    state.window_title = title.clone();
+    Some(Command::set_title(title))
 }
 
 fn handle(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
@@ -354,7 +394,7 @@ fn handle(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
         }
         AppMsg::Stage(StageMsg::SaveTags) => {
             if let Some((files, edit)) = state.stage.editor.as_mut().and_then(|e| e.save()) {
-                let _ = state.mu_sx.send(MuCommand::EditTags(files, edit));
+                let _ = state.mu_sx.send(MuCommand::EditTags(files, Box::new(edit)));
             }
             return None;
         }
@@ -823,6 +863,7 @@ fn main() {
         mu_sx,
         mp_sx,
         platform_sx,
+        window_title: INITIAL_TITLE.to_string(),
         progress: Duration::from_secs(0),
         progress_raw: Arc::new(AtomicU64::new(0)),
         current_page: Page::Landing,
@@ -873,7 +914,7 @@ fn main() {
 
     window.present_with(
         WindowAttributes::default()
-            .with_title("Orchestre")
+            .with_title(INITIAL_TITLE)
             .with_size((width, height).into())
             .with_app_id("orchestre")
             .with_min_size(Some((970, 630).into()))
