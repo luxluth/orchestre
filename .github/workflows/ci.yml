@@ -10,7 +10,6 @@ env:
   RUSTFLAGS: -D warnings
   # .cargo/config.toml asks for sccache and mold, neither of which the runners have.
   RUSTC_WRAPPER: ""
-  RUSTFLAGS: ""
 
 jobs:
   check:
