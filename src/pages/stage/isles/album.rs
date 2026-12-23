@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use mtk::{
-    AlignItems, Color, Edges, Size, Style, TextStyle,
+    AlignItems, Color, Edges, FlexWrap, Size, Style, TextStyle,
     text_property::{Alignment, FontWeight},
     ui::{
         BoxedViewExt, ViewStyleExt,
@@ -14,8 +14,8 @@ use mtk::{
 use super::{
     Body, Room, StageData,
     common::{
-        album_art, album_songs, album_strip, artist_albums, button, cell, heading, line, link,
-        minutes, note, plural, scrollbar, small_cover, style_text, track_row,
+        album_art, album_songs, album_strip, artist_albums, button, cell, heading, icon_button,
+        line, link, minutes, note, plural, scrollbar, small_cover, style_text, track_row,
     },
 };
 use crate::{
@@ -39,8 +39,8 @@ pub(super) fn meta(id: Id, data: &StageData) -> String {
         .map_or(String::new(), |a| a.name.clone())
 }
 
-/// One album: its cover and facts, Play and Shuffle, its tracks, and more
-/// by its artist.
+/// One album: its cover and facts, Play, Shuffle and its tags to edit, its
+/// tracks, and more by its artist.
 pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
     let params = (id, room.w, room.h, room.fg, room.id);
     let data = data.clone();
@@ -122,8 +122,21 @@ pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
                         shuffle: true,
                     },
                 ),
+                icon_button(
+                    "Edit tags",
+                    icons::PENCIL,
+                    fg,
+                    StageMsg::EditTags(Subject::Album(id)),
+                ),
             ))
-            .style(Style::new().gap(8.).margin(Edges::all(0.).top(8.))),
+            .style(
+                Style::new()
+                    .width(Size::Fill)
+                    .gap(8.)
+                    .flex_wrap(FlexWrap::Wrap)
+                    .align_items(AlignItems::Center)
+                    .margin(Edges::all(0.).top(8.)),
+            ),
         ))
         .style(Style::new().width(Size::Fill).flex_shrink(1.).gap(4.));
 

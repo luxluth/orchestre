@@ -20,13 +20,21 @@ pub mod mu_thread;
 pub mod scope;
 pub mod session;
 pub mod source;
+pub mod tags;
 pub mod track;
 
 pub struct Utils;
 
 impl Utils {
     pub fn cache_dir() -> PathBuf {
-        let cache_dir = dirs::cache_dir().unwrap().join("orchestre");
+        // A test never reaches the real one: an index run deletes the covers
+        // it has no use for.
+        let root = if cfg!(test) {
+            std::env::temp_dir().join(format!("orchestre-test-{}", std::process::id()))
+        } else {
+            dirs::cache_dir().unwrap()
+        };
+        let cache_dir = root.join("orchestre");
         if !cache_dir.exists() {
             let _ = DirBuilder::new()
                 .recursive(true)

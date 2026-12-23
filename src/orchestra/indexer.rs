@@ -29,7 +29,8 @@ use super::{
 };
 use lofty::{
     config::{ParseOptions, ParsingMode},
-    file::{AudioFile, TaggedFileExt},
+    error::FileParseError,
+    file::{AudioFile, FileType, TaggedFile, TaggedFileExt},
     picture::{MimeType, Picture, PictureType},
     probe::Probe,
     tag::{Accessor, ItemKey, Tag},
@@ -260,7 +261,7 @@ fn read_track_meta(path: &Path) -> Option<TrackMeta> {
     }
 }
 
-fn read_track_meta_inner(path: &Path) -> Result<TrackMeta, lofty::error::FileParseError> {
+fn read_track_meta_inner(path: &Path) -> Result<TrackMeta, FileParseError> {
     let tagged_file = open_tagged(path)?;
     let properties = tagged_file.properties();
 
@@ -319,9 +320,10 @@ fn read_track_meta_inner(path: &Path) -> Result<TrackMeta, lofty::error::FilePar
         album_artist: tag.get_string(ItemKey::AlbumArtist).and_then(non_empty),
         genres,
         date: tag.date().map(Timestamp::from_lofty),
-        track: tag.track(),
+        // "0/12" is how some formats say there is no number.
+        track: tag.track().filter(|n| *n > 0),
         track_total: tag.track_total(),
-        disc: tag.disk(),
+        disc: tag.disk().filter(|n| *n > 0),
         disc_total: tag.disk_total(),
         lyrics: tag.get_string(ItemKey::Lyrics).map(str::to_string),
         encoder: tag.get_string(ItemKey::EncoderSettings).map(str::to_string),
@@ -334,10 +336,20 @@ fn read_track_meta_inner(path: &Path) -> Result<TrackMeta, lofty::error::FilePar
 
 /// Opens a file leniently: the default `BestAttempt` mode still rejects many
 /// real-world MP3s that play fine.
-fn open_tagged(path: &Path) -> Result<lofty::file::TaggedFile, lofty::error::FileParseError> {
-    Probe::open(path)?
-        .options(ParseOptions::new().parsing_mode(ParsingMode::Relaxed))
+pub fn open_tagged(path: &Path) -> Result<TaggedFile, FileParseError> {
+    Probe::open(path)?.options(lenient()).read()
+}
+
+/// As [`open_tagged`], for a file whose name does not tell its type.
+pub fn read_tagged(file: fs::File, kind: FileType) -> Result<TaggedFile, FileParseError> {
+    Probe::with_file_type(std::io::BufReader::new(file), kind)
+        .options(lenient())
         .read()
+}
+
+/// How a file is read: the way that puts up with the most.
+pub fn lenient() -> ParseOptions {
+    ParseOptions::new().parsing_mode(ParsingMode::Relaxed)
 }
 
 /// Artist names that contain a soft separator but are one artist.
@@ -486,7 +498,7 @@ fn resolve_artists(raw: &[String], protected: &HashSet<String>) -> Vec<String> {
 
 /// Splits a genre field on the usual separators. Spaces are kept, so
 /// "Hip Hop" stays a single genre.
-fn split_genres(raw: &str) -> impl Iterator<Item = String> + '_ {
+pub fn split_genres(raw: &str) -> impl Iterator<Item = String> + '_ {
     raw.split([';', '/', ',', '\0'])
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -634,6 +646,14 @@ impl Builder {
     }
 
     fn finish(mut self, previous: &MusicCollection) -> MusicCollection {
+        // A file whose tags are changed is a new one to the disk: it came into
+        // the library when it was first seen.
+        for (id, song) in &mut self.collection.songs {
+            if let Some(known) = previous.songs.get(id) {
+                song.created_at = song.created_at.min(known.created_at);
+            }
+        }
+
         // Track order inside each album: disc, then track number, then title.
         let songs = &self.collection.songs;
         for album in self.collection.albums.values_mut() {
@@ -810,8 +830,8 @@ fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
         .collect()
 }
 
-/// Serializes tests that point `XDG_CACHE_HOME` at a temp dir: the cover
-/// store lives there, and parallel runs would prune each other's covers.
+/// Serializes the tests that index: they share a cover store, in a temporary
+/// folder, and would prune each other's covers.
 #[cfg(test)]
 pub(crate) fn cache_env_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -895,6 +915,22 @@ mod tests {
         assert_eq!(genres_of("c"), []);
         assert_eq!(c.albums.values().next().unwrap().genres, [hip_hop, jazz]);
         assert_eq!(c.genres.len(), 2);
+    }
+
+    #[test]
+    fn a_track_keeps_the_date_it_came_in() {
+        let library = |created_at, previous: &MusicCollection| {
+            let mut builder = Builder::new();
+            builder.add_track(TrackMeta {
+                created_at,
+                ..TrackMeta::nameless("a")
+            });
+            builder.finish(previous)
+        };
+        let _env = cache_env_lock();
+        let first = library(100, &MusicCollection::new());
+        let edited = library(200, &first);
+        assert_eq!(edited.songs[&song_id(Path::new("a"))].created_at, 100);
     }
 
     impl TrackMeta {
@@ -1006,8 +1042,6 @@ mod tests {
         let _env = cache_env_lock();
         let _ = env_logger::builder().is_test(true).try_init();
         let cache = std::env::temp_dir().join(format!("orchestre-test-{}", std::process::id()));
-        // SAFETY: set before any other thread of this test reads the env.
-        unsafe { std::env::set_var("XDG_CACHE_HOME", &cache) };
 
         let root = std::env::var_os("ORCHESTRE_TEST_MUSIC")
             .map(PathBuf::from)

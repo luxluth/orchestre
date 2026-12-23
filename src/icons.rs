@@ -18,6 +18,7 @@ pub const LIST_SORT_ASCENDING: &str = include_str!("./assets/icons/list-sort-asc
 pub const LIST_START: &str = include_str!("./assets/icons/list-start.svg");
 pub const LIST_END: &str = include_str!("./assets/icons/list-end.svg");
 pub const LIST_X: &str = include_str!("./assets/icons/list-x.svg");
+pub const PENCIL: &str = include_str!("./assets/icons/pencil.svg");
 pub const TRASH: &str = include_str!("./assets/icons/trash-2.svg");
 
 pub const DECIMALS_ARROW_RIGHT: &str = include_str!("./assets/icons/decimals-arrow-right.svg");

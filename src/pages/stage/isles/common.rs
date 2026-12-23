@@ -3,8 +3,8 @@
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 use mtk::{
-    AlignItems, Color, Edges, Ellipsis, JustifyContent, ObjectFit, ScrollbarStyle, Size, Style,
-    SvgData, TextStyle, TransitionProperty,
+    AlignItems, BoxShadow, Color, Edges, Ellipsis, JustifyContent, ObjectFit, ScrollbarStyle, Size,
+    Style, SvgData, TextStyle, TransitionProperty,
     animation::Curve,
     text_property::{Alignment, FontWeight},
     ui::{
@@ -22,6 +22,7 @@ use crate::{
         track::{Album, Id, Song},
     },
     pages::{
+        Theme,
         player::PlayerUiMsg,
         stage::{
             IsleKind, StageMsg, StageState,
@@ -210,6 +211,58 @@ pub(super) fn button(
             .transition(TransitionProperty::Transform, 120., Curve::ease_out()),
     )
     .on_event(EventKind::Click, move |_| Some(msg.clone()))
+}
+
+/// A quiet round button, as tall as [`button`]: its icon alone, and what it
+/// does under the pointer.
+pub(super) fn icon_button(
+    hint: &str,
+    icon: &str,
+    fg: Color,
+    msg: StageMsg,
+) -> impl View<StageState, Message = StageMsg> + use<> {
+    row((glyph(icon, fg, 13., false),))
+        .style(
+            Style::new()
+                .width(Size::px(29.))
+                .height(Size::px(29.))
+                .corner_radius(99.)
+                .align_items(AlignItems::Center)
+                .justify_content(JustifyContent::Center)
+                .flex_shrink(0.)
+                .bg_color(fg.with_alpha(22))
+                .on_hover(|s| s.opacity(0.85))
+                .on_active(|s| s.scale(0.95))
+                .transition(TransitionProperty::Opacity, 120., Curve::ease_out())
+                .transition(TransitionProperty::Transform, 120., Curve::ease_out()),
+        )
+        .on_event(EventKind::Click, move |_| Some(msg.clone()))
+        .tooltip(hint)
+        .delay_ms(400)
+        // Merged with mtk's own, black text would count as not set.
+        .override_style(tooltip_style(fg))
+}
+
+/// A tooltip as the menus are, on an isle written in `fg`.
+fn tooltip_style(fg: Color) -> Style {
+    let theme = if fg.is_light() {
+        Theme::Dark
+    } else {
+        Theme::Light
+    };
+    Style::new()
+        .padding(Edges::symmetric(10., 6.))
+        .corner_radius(8.)
+        .bg_color(theme.bg())
+        .border(1., theme.border())
+        .box_shadow(
+            BoxShadow::new(mtk::rgba!(0, 0, 0, 50))
+                .offset(0., 4.)
+                .blur(14.),
+        )
+        .set_text_style(style_text(11., FontWeight::MEDIUM, theme.fg()))
+        .z_index(3000)
+        .unclipped(true)
 }
 
 pub(super) fn small_cover(

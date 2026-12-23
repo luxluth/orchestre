@@ -130,6 +130,7 @@ fn items(menu: Menu, state: &StageState, data: &StageData, fg: Color) -> Vec<Ite
                 data,
                 fg,
             ));
+            items.push(edit_tags(Subject::Track(id), fg));
             items
         }
         Subject::Queued(queued, kind) => {
@@ -147,6 +148,7 @@ fn items(menu: Menu, state: &StageState, data: &StageData, fg: Color) -> Vec<Ite
                 data,
                 fg,
             ));
+            items.push(edit_tags(Subject::Track(song.id), fg));
             items.push(separator(fg));
             let clear = StageMsg::Player(PlayerUiMsg::ClearUpNext);
             items.push(item(icons::TRASH, "Clear queue", fg, clear));
@@ -159,10 +161,9 @@ fn items(menu: Menu, state: &StageState, data: &StageData, fg: Color) -> Vec<Ite
             let songs = album_songs(album, orchestra);
             let mut items = play_all(songs.iter().map(|s| s.id).collect(), fg);
             let artist = places(None, album.artist.as_slice(), menu.from, state, data, fg);
-            if !artist.is_empty() {
-                items.push(separator(fg));
-                items.extend(artist);
-            }
+            items.push(separator(fg));
+            items.extend(artist);
+            items.push(edit_tags(menu.of, fg));
             items
         }
         Subject::Artist(id) => {
@@ -226,6 +227,10 @@ fn like(song: Id, data: &StageData, fg: Color) -> Item {
         (icons::HEART, "Like")
     };
     item(icon, name, fg, StageMsg::ToggleLike(song))
+}
+
+fn edit_tags(of: Subject, fg: Color) -> Item {
+    item(icons::PENCIL, "Edit tags…", fg, StageMsg::EditTags(of))
 }
 
 /// An album and artists to go to, but for the one the click was already in.

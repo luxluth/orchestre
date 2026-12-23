@@ -1450,9 +1450,6 @@ mod tests {
     #[ignore]
     fn gapless_handoff() {
         let _env = crate::orchestra::indexer::cache_env_lock();
-        let cache = std::env::temp_dir().join(format!("orchestre-audio-{}", std::process::id()));
-        // SAFETY: set before anything reads the environment.
-        unsafe { std::env::set_var("XDG_CACHE_HOME", &cache) };
         let root = dirs::home_dir().unwrap().join("Music");
         let collection =
             crate::orchestra::indexer::build_collection(&[root], &MusicCollection::new(), |_| {});
@@ -1501,6 +1498,5 @@ mod tests {
         assert!(p.is_playing());
 
         p.stop();
-        let _ = std::fs::remove_dir_all(&cache);
     }
 }

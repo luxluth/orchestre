@@ -7,6 +7,7 @@
 //! into the slot they leave. An isle can grow over the whole stage and fold
 //! back.
 
+pub mod editor;
 pub mod isles;
 pub mod layout;
 mod menu;
@@ -31,18 +32,20 @@ use mtk::{
         keyed::{keyed, keyed_sequence},
         presence, scope,
         widgets::{
-            action_buttons, column, container, input_text, os_draggable, row, spacer, svg, text,
+            action_buttons, column, container, input_text, modal, os_draggable, row, spacer, svg,
+            text,
         },
     },
 };
 
+use self::editor::{Editor, Field, SuggestMsg};
 use self::isles::{Room, StageData};
 use self::layout::{COLS, Cells, Column, Gutter, IsleId, Layout, ROWS, Side, Slot};
-use self::menu::Menu;
+use self::menu::{Menu, Subject};
 use crate::{
     fonts::Font::{InterVariable, Iosevka},
     icons,
-    orchestra::{config::Config, track::Id},
+    orchestra::{Orchestra, config::Config, track::Id},
     pages::{
         BANNER, BAR_HEIGHT, Theme,
         player::{FLIGHT, PlayerUiMsg},
@@ -197,6 +200,9 @@ pub struct StageState {
     /// The menu of a track, an album or an artist, or the last one there was.
     menu: Option<Menu>,
     menu_open: bool,
+    /// The tag editor, or the last one there was.
+    pub editor: Option<Editor>,
+    editor_open: bool,
     /// What the search field holds: every lens shows only what matches it.
     pub query: String,
     /// How tall each lyric line of this song is drawn, to scroll the one
@@ -258,6 +264,8 @@ impl StageState {
             settings: false,
             menu: None,
             menu_open: false,
+            editor: None,
+            editor_open: false,
             query: String::new(),
             animate: true,
             os_header_layout: HeaderLayout::default(),
@@ -359,6 +367,18 @@ pub enum StageMsg {
     CloseMenu,
     /// An item of the menu was clicked: closes it, and does this.
     Pick(Box<StageMsg>),
+    /// Reads the tags of a track or an album, to edit them.
+    EditTags(Subject),
+    /// They were read.
+    OpenEditor(Box<Editor>),
+    EditField(Field, String),
+    /// The names suggested for the field typed in.
+    Suggest(SuggestMsg),
+    /// Writes what was changed.
+    SaveTags,
+    /// It is done, but for these files.
+    TagsSaved(Vec<(std::path::PathBuf, String)>),
+    CloseEditor,
     /// Likes the song, or stops liking it.
     ToggleLike(Id),
     /// A change in the settings panel, for the app to apply and save.
@@ -495,6 +515,27 @@ impl StageState {
         true
     }
 
+    /// An album whose name or artist changed is a new one: its isle follows
+    /// its tracks to it.
+    pub fn follow_albums(&mut self, before: &Orchestra, now: &Orchestra) {
+        for isle in &mut self.isles {
+            let IsleKind::Album(id) = isle.kind else {
+                continue;
+            };
+            let Some(old) = before
+                .get_album(&id)
+                .filter(|_| now.get_album(&id).is_none())
+            else {
+                continue;
+            };
+            let songs = isles::album_songs(old, before);
+            let moved = songs.iter().find_map(|song| now.get_song(&song.id)?.album);
+            if let Some(album) = moved {
+                isle.kind = IsleKind::Album(album);
+            }
+        }
+    }
+
     fn clear_floating(&mut self) {
         if self.floating.is_empty() {
             return;
@@ -507,6 +548,7 @@ impl StageState {
     pub fn can_dismiss(&self) -> bool {
         self.moving.is_some()
             || self.menu_open
+            || self.editor_open
             || self.adding
             || self.settings
             || self.expanded.is_some()
@@ -726,12 +768,37 @@ impl StageState {
             | StageMsg::PlaySongs { .. }
             | StageMsg::Settings(_)
             | StageMsg::Pick(_)
+            | StageMsg::EditTags(_)
+            | StageMsg::SaveTags
             | StageMsg::ToggleLike(_) => {}
             StageMsg::OpenMenu(menu) => {
                 self.menu = Some(menu);
                 self.menu_open = true;
             }
             StageMsg::CloseMenu => self.menu_open = false,
+            StageMsg::OpenEditor(editor) => {
+                self.editor = Some(*editor);
+                self.editor_open = true;
+            }
+            StageMsg::EditField(field, text) => {
+                if let Some(editor) = &mut self.editor {
+                    editor.set(field, text);
+                }
+            }
+            StageMsg::Suggest(msg) => {
+                if let Some(editor) = &mut self.editor {
+                    editor.suggest(msg);
+                }
+            }
+            StageMsg::TagsSaved(failed) => {
+                if self.editor.as_mut().is_some_and(|e| e.saved(failed)) {
+                    self.editor_open = false;
+                }
+            }
+            // It stays until the files are written, to say how that went.
+            StageMsg::CloseEditor => {
+                self.editor_open = self.editor.as_ref().is_some_and(Editor::is_saving);
+            }
             StageMsg::Open { kind, from } => self.open(kind, from),
             StageMsg::Search(q) => self.query = q,
             StageMsg::SetBy(id, by) => {
@@ -840,6 +907,13 @@ impl StageState {
                     self.layout = m.base;
                 } else if self.menu_open {
                     self.menu_open = false;
+                } else if self.editor_open {
+                    let suggesting = self.editor.as_ref().is_some_and(Editor::is_suggesting);
+                    self.update(if suggesting {
+                        StageMsg::Suggest(SuggestMsg::Close)
+                    } else {
+                        StageMsg::CloseEditor
+                    });
                 } else if self.adding {
                     self.adding = false;
                 } else if self.settings {
@@ -1530,7 +1604,7 @@ pub fn render(
     .exit(Motion::fade_out())
     .duration_ms(160.);
 
-    container((
+    let stage = container((
         // First, to take the click that closes it before what is under it.
         menu::view(state, data, theme),
         column((top_bar(state, data, theme), stage)).style(fill()),
@@ -1542,7 +1616,16 @@ pub fn render(
             .width(Size::percent(1.))
             .height(Size::percent(1.))
             .bg_color(theme.stage()),
+    );
+    modal(
+        state.editor_open,
+        stage,
+        editor::panel(state.editor.as_ref(), theme),
     )
+    // What was typed is not lost to a click beside it, and Escape is the
+    // app's, which closes one thing at a time.
+    .close_on_backdrop(false)
+    .close_on_escape(false)
 }
 
 #[cfg(test)]
@@ -1830,5 +1913,28 @@ mod tests {
         assert!(stage.floating.is_empty());
         assert_eq!(stage.expanded, Some(np_id));
         assert_eq!(stage.isles.len(), stage.layout.len());
+    }
+
+    #[test]
+    fn an_album_isle_follows_its_tracks() {
+        use crate::orchestra::track::{Album, Song};
+        let [song, old, new] = ["song", "old", "new"].map(Id::from_bytes);
+        let library = |album: Id| {
+            let mut orchestra = Orchestra::new();
+            let mut s = Song::new(song, "song".into());
+            s.album = Some(album);
+            orchestra.collection.songs.insert(song, s);
+            let mut a = Album::new(album);
+            a.songs = vec![song];
+            orchestra.collection.albums.insert(album, a);
+            orchestra
+        };
+        let (layout, mut isles) = first_stage();
+        isles[0].kind = IsleKind::Album(old);
+        let mut state = StageState::with(layout, isles);
+        state.follow_albums(&library(old), &library(old));
+        assert_eq!(state.isles[0].kind, IsleKind::Album(old));
+        state.follow_albums(&library(old), &library(new));
+        assert_eq!(state.isles[0].kind, IsleKind::Album(new));
     }
 }

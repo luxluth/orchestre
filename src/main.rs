@@ -38,6 +38,7 @@ use crate::{
         player::{PlayerState, PlayerUiMsg},
         stage::{
             IsleKind, StageMsg, StageState,
+            editor::Request as EditRequest,
             isles::{Library, StageData},
             settings::SettingsMsg,
         },
@@ -320,6 +321,20 @@ fn handle(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
             state.stage.update(StageMsg::CloseMenu);
             return handle(state, AppMsg::Stage(*msg));
         }
+        AppMsg::Stage(StageMsg::EditTags(of)) => {
+            let library = state.library.get();
+            let request = EditRequest::new(of, &library.orchestra)?;
+            return Some(Command::perform_async(
+                async move { request.read() },
+                |editor| AppMsg::Stage(StageMsg::OpenEditor(Box::new(editor))),
+            ));
+        }
+        AppMsg::Stage(StageMsg::SaveTags) => {
+            if let Some((files, edit)) = state.stage.editor.as_mut().and_then(|e| e.save()) {
+                let _ = state.mu_sx.send(MuCommand::EditTags(files, edit));
+            }
+            return None;
+        }
         AppMsg::Stage(StageMsg::ToggleLike(song)) => {
             state
                 .listening
@@ -482,6 +497,8 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 state.landing.is_indexing = true;
 
                 state.scanning = None;
+                let before = state.library.get_untracked();
+                state.stage.follow_albums(&before.orchestra, &orch);
                 state
                     .library
                     .set_unconditional(Arc::new(list_library(orch)));
@@ -507,6 +524,9 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 let mut dirs = state.config.music_dirs.clone();
                 dirs.push(folder);
                 set_music_dirs(state, dirs);
+            }
+            OrchestraMsg::TagsWritten(failed) => {
+                state.stage.update(StageMsg::TagsSaved(failed));
             }
             OrchestraMsg::FolderPicked(folder) => {
                 if !state.landing.music_dirs.contains(&folder) {

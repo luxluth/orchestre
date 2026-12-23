@@ -9,13 +9,20 @@ use std::{
 
 use mtk::windowing::WindowHandle;
 
-use crate::orchestra::{Orchestra, config::Config};
+use crate::orchestra::{
+    Orchestra,
+    config::Config,
+    tags::{self, Edit},
+};
 
 pub enum MuCommand {
     /// Replaces the configured music folders, saves them, then re-indexes.
     SetMusicDirs(Vec<PathBuf>),
     /// Re-indexes every configured music folder.
     Reindex,
+    /// Changes the tags of these files, then re-indexes; answers with
+    /// [`OrchestraMsg::TagsWritten`].
+    EditTags(Vec<PathBuf>, Edit),
     /// Opens the system folder picker; answers with
     /// [`OrchestraMsg::FolderPicked`] unless cancelled.
     PickFolder,
@@ -31,6 +38,9 @@ pub enum OrchestraMsg {
     IndexingStarted,
     Indexing(PathBuf),
     FolderPicked(PathBuf),
+    /// Tags were changed, and the library is up to date. Holds the files that
+    /// could not be, and why.
+    TagsWritten(Vec<(PathBuf, String)>),
 }
 
 pub struct Mu {
@@ -134,6 +144,21 @@ impl Mu {
                             reindex(&mut orchestra, &config);
                         }
                         MuCommand::Reindex => reindex(&mut orchestra, &config),
+                        MuCommand::EditTags(files, edit) => {
+                            let count = files.len();
+                            let mut failed = Vec::new();
+                            for path in files {
+                                if let Err(e) = tags::write(&path, &edit) {
+                                    let why = tags::reason(&*e);
+                                    log::error!("cannot tag {}: {why}", path.display());
+                                    failed.push((path, why));
+                                }
+                            }
+                            if failed.len() < count {
+                                reindex(&mut orchestra, &config);
+                            }
+                            send(OrchestraMsg::TagsWritten(failed));
+                        }
                         MuCommand::PickFolder => {
                             let h = handle.clone();
                             std::thread::spawn(move || {
