@@ -72,7 +72,11 @@ impl Orchestra {
         Self {
             collection: MusicCollection::new(),
             search_index: OnceLock::new(),
-            default_cover: Cover::new(Id::Unresolved, &lofty::picture::MimeType::Png),
+            default_cover: Cover::new(
+                Id::Unresolved,
+                &lofty::picture::MimeType::Png,
+                IMAGE_FRAME_39,
+            ),
         }
     }
 
@@ -156,7 +160,11 @@ impl Orchestra {
     }
 
     pub fn save_or_load_default_cover(&mut self) {
-        let mut cover = Cover::new(Id::Unresolved, &lofty::picture::MimeType::Png);
+        let mut cover = Cover::new(
+            Id::Unresolved,
+            &lofty::picture::MimeType::Png,
+            IMAGE_FRAME_39,
+        );
         let cover_path = cover.get_path();
 
         if !cover_path.exists()

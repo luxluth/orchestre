@@ -10,6 +10,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Seek,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -20,6 +21,7 @@ use lofty::{
     file::{AudioFile, FileType, TaggedFile, TaggedFileExt},
     id3::v2::{Frame, FrameId, Id3v2Tag, TextInformationFrame},
     mpeg::MpegFile,
+    picture::Picture,
     tag::{
         Accessor, ItemKey, ItemValue, Tag, TagExt, TagItem,
         items::{Timestamp, UNKNOWN_LANGUAGE},
@@ -27,7 +29,7 @@ use lofty::{
 };
 use uuid::Uuid;
 
-use super::indexer::{lenient, open_tagged, read_tagged, split_genres};
+use super::indexer::{cover_among, lenient, open_tagged, read_tagged, split_genres};
 
 /// What to change: a field that is `None` stays as it is, and an empty one is
 /// taken out.
@@ -42,6 +44,7 @@ pub struct Edit {
     pub year: Option<u16>,
     pub track: Option<u32>,
     pub disc: Option<u32>,
+    pub cover: Option<Arc<Picture>>,
 }
 
 /// What a file says of itself. A field it does not have is empty, or zero.
@@ -172,7 +175,17 @@ fn check(
     }
 
     let old = main_tag(before);
-    if tag.pictures() != old.pictures() {
+    let kept = match &edit.cover {
+        None => tag.pictures() == old.pictures(),
+        // An M4A does not say what each is of: only the pictures count.
+        Some(cover) => {
+            let mut asked = old.pictures().to_vec();
+            put_cover(&mut asked, cover);
+            let asked = asked.iter().map(Picture::data);
+            tag.pictures().iter().map(Picture::data).eq(asked)
+        }
+    };
+    if !kept {
         return Err("the pictures would be lost".into());
     }
     let edited = edit.keys();
@@ -190,11 +203,21 @@ fn check(
     }
 }
 
+/// Puts `cover` in place of the one the library shows.
+fn put_cover(pictures: &mut Vec<Picture>, cover: &Picture) {
+    match cover_among(pictures) {
+        Some(at) => pictures[at] = cover.clone(),
+        None => pictures.push(cover.clone()),
+    }
+}
+
 /// A tag whose fields can hold several values.
 trait Fields: Accessor {
     /// Puts these values, but for the empty ones, in place of all those of
     /// `key`.
     fn set_all(&mut self, key: ItemKey, values: &[String]);
+
+    fn set_cover(&mut self, cover: &Picture);
 }
 
 impl Fields for Tag {
@@ -203,6 +226,11 @@ impl Fields for Tag {
         for value in values.iter().filter(|v| !v.is_empty()) {
             self.push(TagItem::new(key, ItemValue::Text(value.clone())));
         }
+    }
+
+    fn set_cover(&mut self, cover: &Picture) {
+        let at = cover_among(self.pictures()).unwrap_or(usize::MAX);
+        self.set_picture(at, cover.clone());
     }
 }
 
@@ -241,6 +269,21 @@ impl Fields for Id3v2Tag {
                 TextEncoding::UTF8,
                 value,
             )));
+        }
+    }
+
+    fn set_cover(&mut self, cover: &Picture) {
+        let id = FrameId::Valid("APIC".into());
+        let mut pictures: Vec<Picture> = self
+            .remove(&id)
+            .filter_map(|frame| match frame {
+                Frame::Picture(frame) => Some(frame.picture.into_owned()),
+                _ => None,
+            })
+            .collect();
+        put_cover(&mut pictures, cover);
+        for picture in pictures {
+            self.insert_picture(picture);
         }
     }
 }
@@ -284,6 +327,9 @@ impl Edit {
             Some(0) => tag.remove_disk(),
             Some(n) => tag.set_disk(n),
             None => {}
+        }
+        if let Some(cover) = &self.cover {
+            tag.set_cover(cover);
         }
     }
 

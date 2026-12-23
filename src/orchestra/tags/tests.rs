@@ -1,4 +1,5 @@
 use super::*;
+use lofty::picture::{MimeType, PictureType};
 
 /// A folder of its own for one test.
 struct Folder(PathBuf);
@@ -70,6 +71,7 @@ fn every_field_can_change() {
         year: Some(2026),
         track: Some(7),
         disc: Some(2),
+        cover: None,
     };
     for song in folder.songs() {
         let sound_before = sound(&song);
@@ -116,6 +118,64 @@ fn what_is_not_asked_stays() {
 }
 
 #[test]
+fn the_cover_is_replaced_and_the_other_pictures_stay() {
+    let folder = Folder::new();
+    let picture = |kind, data: &[u8]| {
+        let picture = Picture::unchecked(data.to_vec());
+        picture.pic_type(kind).mime_type(MimeType::Png).build()
+    };
+    let png = crate::orchestra::IMAGE_FRAME_39;
+    for song in folder.songs() {
+        // As it came, then with another picture beside the cover.
+        for back in [false, true] {
+            if back {
+                let mut tag = tag_of(&song);
+                tag.push_picture(picture(PictureType::CoverBack, png));
+                tag.save_to_path(&song, WriteOptions::default()).unwrap();
+            }
+            let before = tag_of(&song);
+            let mut data = png.to_vec();
+            data.extend([back as u8]);
+            let edit = Edit {
+                cover: Some(Arc::new(picture(PictureType::CoverFront, &data))),
+                ..Default::default()
+            };
+            write(&song, &edit).unwrap();
+            let after = tag_of(&song);
+            let shown = &after.pictures()[cover_among(after.pictures()).unwrap()];
+            assert_eq!(shown.data(), data, "{}", song.display());
+            assert_eq!(after.pictures().len(), before.pictures().len());
+            assert_eq!(others(&after, &[]), others(&before, &[]));
+        }
+    }
+}
+
+#[test]
+fn a_file_without_a_cover_gets_one() {
+    let folder = Folder::new();
+    let png = crate::orchestra::IMAGE_FRAME_39;
+    let cover = Picture::unchecked(png.to_vec());
+    let cover = cover
+        .pic_type(PictureType::CoverFront)
+        .mime_type(MimeType::Png)
+        .build();
+    for song in folder.songs() {
+        let mut tag = tag_of(&song);
+        while !tag.pictures().is_empty() {
+            tag.remove_picture(0);
+        }
+        tag.save_to_path(&song, WriteOptions::default()).unwrap();
+        assert!(tag_of(&song).pictures().is_empty());
+        let edit = Edit {
+            cover: Some(Arc::new(cover.clone())),
+            ..Default::default()
+        };
+        write(&song, &edit).unwrap();
+        assert_eq!(tag_of(&song).pictures()[0].data(), png);
+    }
+}
+
+#[test]
 fn an_empty_field_is_taken_out() {
     let folder = Folder::new();
     let edit = Edit {
@@ -127,6 +187,7 @@ fn an_empty_field_is_taken_out() {
         year: Some(0),
         track: Some(0),
         disc: Some(0),
+        cover: None,
     };
     for song in folder.songs() {
         let before = tag_of(&song);

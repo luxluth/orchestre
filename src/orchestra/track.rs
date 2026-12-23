@@ -193,23 +193,25 @@ impl Album {
 #[derive(Default, Debug, Decode, Encode, Clone, PartialEq)]
 pub struct Cover {
     pub id: Id,
-    pub ext: String,
+    /// What follows the id in the name of its file: another picture has
+    /// another name, or the one already loaded would go on being shown.
+    pub suffix: String,
     pub swatches: Vec<Swatch>,
 }
 
 impl Cover {
-    pub fn new(id: Id, mime: &MimeType) -> Cover {
+    pub fn new(id: Id, mime: &MimeType, data: &[u8]) -> Cover {
+        let ext = match mime {
+            MimeType::Jpeg => "jpeg",
+            MimeType::Tiff => "tiff",
+            MimeType::Bmp => "bmp",
+            MimeType::Gif => "gif",
+            MimeType::Unknown(ext) => ext,
+            _ => "png",
+        };
         Cover {
             id,
-            ext: match mime {
-                MimeType::Png => ".png".to_string(),
-                MimeType::Jpeg => ".jpeg".to_string(),
-                MimeType::Tiff => ".tiff".to_string(),
-                MimeType::Bmp => ".bmp".to_string(),
-                MimeType::Gif => ".gif".to_string(),
-                MimeType::Unknown(o) => format!(".{o}"),
-                _ => ".png".to_string(),
-            },
+            suffix: format!("-{:x}.{ext}", md5::compute(data)),
             swatches: Vec::new(),
         }
     }
@@ -226,8 +228,10 @@ impl Cover {
 
     pub fn get_path(&self) -> PathBuf {
         match self.id {
-            Id::Unresolved => Utils::covers_dir().join(format!("__unresolved{}", self.ext)),
-            _ => Utils::covers_dir().join(format!("{:x}{}", self.id.digest().unwrap(), self.ext)),
+            Id::Unresolved => Utils::covers_dir().join(format!("__unresolved{}", self.suffix)),
+            _ => {
+                Utils::covers_dir().join(format!("{:x}{}", self.id.digest().unwrap(), self.suffix))
+            }
         }
     }
 }

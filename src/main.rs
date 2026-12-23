@@ -38,7 +38,7 @@ use crate::{
         player::{PlayerState, PlayerUiMsg},
         stage::{
             IsleKind, StageMsg, StageState,
-            editor::Request as EditRequest,
+            editor::{Request as EditRequest, pick_cover},
             isles::{Library, StageData},
             settings::SettingsMsg,
         },
@@ -327,6 +327,13 @@ fn handle(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
             return Some(Command::perform_async(
                 async move { request.read() },
                 |editor| AppMsg::Stage(StageMsg::OpenEditor(Box::new(editor))),
+            ));
+        }
+        AppMsg::Stage(StageMsg::PickCover) => {
+            let id = state.stage.editor.as_mut()?.pick()?;
+            return Some(Command::perform_async(
+                async { pick_cover() },
+                move |cover| AppMsg::Stage(StageMsg::CoverPicked(id, cover)),
             ));
         }
         AppMsg::Stage(StageMsg::SaveTags) => {

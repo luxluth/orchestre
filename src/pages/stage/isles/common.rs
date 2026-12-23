@@ -437,7 +437,7 @@ pub(super) fn artists_of(song: &Song, orchestra: &Orchestra) -> String {
 }
 
 /// An album's cover file and its main color.
-pub(super) fn album_art(album: Option<&Album>, orch: &Orchestra, fg: Color) -> (PathBuf, Color) {
+pub fn album_art(album: Option<&Album>, orch: &Orchestra, fg: Color) -> (PathBuf, Color) {
     let cover = album
         .and_then(|a| a.cover)
         .and_then(|id| orch.get_cover(&id))

@@ -23,7 +23,7 @@ use mtk::{
     ui::{BoxedView, Signal},
 };
 
-pub use self::common::{album_songs, artist_songs, genre_songs, minutes, plural};
+pub use self::common::{album_art, album_songs, artist_songs, genre_songs, minutes, plural};
 pub use self::now_playing::volume;
 use super::{IsleKind, StageMsg, StageState, layout::IsleId};
 use crate::{

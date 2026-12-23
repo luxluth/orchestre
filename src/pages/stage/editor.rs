@@ -1,26 +1,35 @@
 //! The tag editor, opened from the menu of a track or an album. Nothing is
 //! written until Save, and then only the fields that were changed.
 
+mod cover;
 mod suggest;
 
 use std::{path::PathBuf, sync::Arc};
 
 use mtk::{
-    AlignItems, BoxShadow, Color, Edges, Ellipsis, Overflow, PointerEvents, PositionStrategy, Size,
-    Style, TextStyle, TransitionProperty,
+    AlignItems, BoxShadow, Color, Edges, Ellipsis, JustifyContent, ObjectFit, Overflow,
+    PointerEvents, PositionStrategy, Size, Style, TextStyle, TransitionProperty,
     animation::Curve,
     text_property::FontWeight,
     ui::{
-        EventKind, KeyEventContext, View, ViewAdaptExt, ViewEventExt, ViewStyleExt,
+        Either, EventKind, KeyEventContext, View, ViewAdaptExt, ViewEventExt, ViewStyleExt,
         keyed::{keyed, keyed_sequence},
-        widgets::{column, input_text, row, spacer, text},
+        widgets::{async_image, column, image, input_text, row, spacer, text},
     },
     winit::keyboard::{Key, NamedKey},
 };
 
-pub use self::suggest::SuggestMsg;
 use self::suggest::{Names, Suggestions};
-use super::{InterVariable, StageMsg, StageState, isles::album_songs, label, menu::Subject};
+pub use self::{
+    cover::{NewCover, pick as pick_cover},
+    suggest::SuggestMsg,
+};
+use super::{
+    InterVariable, StageMsg, StageState,
+    isles::{album_art, album_songs},
+    label,
+    menu::Subject,
+};
 use crate::{
     orchestra::{
         Orchestra,
@@ -29,9 +38,15 @@ use crate::{
     },
     pages::Theme,
 };
+use uuid::Uuid;
 
-const WIDTH: f32 = 440.;
-const NAMES: f32 = 96.;
+const WIDTH: f32 = 460.;
+const COVER: f32 = 92.;
+/// The width of a number that shares its line with a longer field.
+const NUMBER: f32 = 96.;
+
+/// The fields of a form, line by line.
+type Lines = &'static [&'static [Field]];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Field {
@@ -46,18 +61,19 @@ pub enum Field {
 }
 
 impl Field {
-    const OF_A_TRACK: [Field; 8] = [
-        Field::Title,
-        Field::Artists,
-        Field::Album,
-        Field::AlbumArtist,
-        Field::Genres,
-        Field::Year,
-        Field::Track,
-        Field::Disc,
+    const OF_A_TRACK: Lines = &[
+        &[Field::Title],
+        &[Field::Artists],
+        &[Field::Album, Field::AlbumArtist],
+        &[Field::Genres],
+        &[Field::Year, Field::Track, Field::Disc],
     ];
     /// Those that are the same for all the tracks of an album.
-    const OF_AN_ALBUM: [Field; 4] = [Field::Album, Field::AlbumArtist, Field::Genres, Field::Year];
+    const OF_AN_ALBUM: Lines = &[
+        &[Field::Album],
+        &[Field::AlbumArtist],
+        &[Field::Genres, Field::Year],
+    ];
 
     fn name(self) -> &'static str {
         match self {
@@ -146,11 +162,14 @@ impl Entry {
 /// What is to be edited, before its files are read.
 pub struct Request {
     title: String,
-    fields: &'static [Field],
+    lines: Lines,
     /// Each file, and its artists as the library tells them apart: a file may
     /// hold them all in one line.
     files: Vec<(PathBuf, Vec<String>)>,
     names: Names,
+    cover: PathBuf,
+    /// These are all the tracks of the album: its cover can change with them.
+    whole_album: bool,
 }
 
 impl Request {
@@ -163,14 +182,18 @@ impl Request {
             let artists = artists.map(|a| a.name.clone()).collect();
             (song.file_path.clone(), artists)
         };
+        let art = |album| album_art(album, orchestra, Color::transparent).0;
         match of {
             Subject::Track(id) => {
                 let song = orchestra.get_song(&id)?;
+                let album = song.album.and_then(|id| orchestra.get_album(&id));
                 Some(Request {
                     title: song.title.clone(),
-                    fields: &Field::OF_A_TRACK,
+                    lines: Field::OF_A_TRACK,
                     files: vec![file(song)],
                     names: Names::of(orchestra),
+                    cover: art(album),
+                    whole_album: album.is_some_and(|a| a.songs.len() == 1),
                 })
             }
             Subject::Album(id) => {
@@ -178,9 +201,11 @@ impl Request {
                 let songs = album_songs(album, orchestra);
                 Some(Request {
                     title: album.name.clone(),
-                    fields: &Field::OF_AN_ALBUM,
+                    lines: Field::OF_AN_ALBUM,
                     files: songs.into_iter().map(file).collect(),
                     names: Names::of(orchestra),
+                    cover: art(Some(album)),
+                    whole_album: true,
                 })
             }
             Subject::Queued(..) | Subject::Artist(_) | Subject::Genre(_) => None,
@@ -201,8 +226,10 @@ impl Request {
                 Err(e) => failed.push((path, tags::reason(&*e))),
             }
         }
-        let mut editor = Editor::new(self.title, self.fields, files, &read, failed);
+        let mut editor = Editor::new(self.title, self.lines, files, &read, failed);
         editor.names = Arc::new(self.names);
+        editor.cover = self.cover;
+        editor.whole_album = self.whole_album;
         editor
     }
 }
@@ -210,7 +237,16 @@ impl Request {
 /// The form, and the files it is for.
 #[derive(Clone, Debug)]
 pub struct Editor {
+    /// Tells it from one opened while a picture is being picked for this one.
+    id: Uuid,
     title: String,
+    lines: Lines,
+    /// The cover it has, and the one to give it.
+    cover: PathBuf,
+    new_cover: Option<NewCover>,
+    cover_error: Option<String>,
+    picking: bool,
+    whole_album: bool,
     files: Vec<PathBuf>,
     entries: Vec<Entry>,
     saving: bool,
@@ -224,12 +260,12 @@ pub struct Editor {
 impl Editor {
     fn new(
         title: String,
-        fields: &[Field],
+        lines: Lines,
         files: Vec<PathBuf>,
         read: &[Tags],
         failed: Vec<(PathBuf, String)>,
     ) -> Editor {
-        let entries = fields.iter().map(|&field| {
+        let entries = lines.iter().copied().flatten().map(|&field| {
             let mut all = read.iter().map(|tags| field.of(tags));
             let first = all.next().unwrap_or_default();
             let mixed = all.any(|other| other != first);
@@ -242,7 +278,14 @@ impl Editor {
             }
         });
         Editor {
+            id: Uuid::new_v4(),
             title,
+            lines,
+            cover: PathBuf::new(),
+            new_cover: None,
+            cover_error: None,
+            picking: false,
+            whole_album: false,
             files,
             entries: entries.collect(),
             saving: false,
@@ -263,6 +306,41 @@ impl Editor {
         if let Some(entry) = self.entries.iter_mut().find(|e| e.field == field) {
             self.suggestions = Suggestions::new(field, &entry.text, &text, &self.names);
             entry.text = text;
+        }
+    }
+
+    /// Starts picking a cover: what to answer [`Editor::picked`] with.
+    pub fn pick(&mut self) -> Option<Uuid> {
+        let can = self.whole_album && !self.saving && !self.picking;
+        can.then(|| {
+            self.picking = true;
+            self.id
+        })
+    }
+
+    pub fn picked(&mut self, id: Uuid, cover: Option<Result<NewCover, String>>) {
+        if id != self.id {
+            return;
+        }
+        self.picking = false;
+        // It is already being written with the one before.
+        if self.saving {
+            return;
+        }
+        match cover {
+            Some(Ok(cover)) => {
+                self.new_cover = Some(cover);
+                self.cover_error = None;
+            }
+            Some(Err(why)) => self.cover_error = Some(why),
+            None => {}
+        }
+    }
+
+    pub fn keep_cover(&mut self) {
+        if !self.saving {
+            self.new_cover = None;
+            self.cover_error = None;
         }
     }
 
@@ -304,7 +382,10 @@ impl Editor {
     /// What Save would write: `None` if nothing changed, or if a field is not
     /// right.
     fn edit(&self) -> Option<Edit> {
-        let mut edit = Edit::default();
+        let mut edit = Edit {
+            cover: self.new_cover.as_ref().map(|c| c.picture.clone()),
+            ..Default::default()
+        };
         for entry in self.entries.iter().filter(|e| e.changed()) {
             entry.put_in(&mut edit).ok()?;
         }
@@ -348,17 +429,21 @@ pub(super) fn panel(
     theme: Theme,
 ) -> impl View<StageState, Message = StageMsg> + use<> {
     let fg = theme.fg();
-    let title = editor.map_or(String::new(), |e| e.title.clone());
-    let about = editor.map_or(String::new(), about);
-    let entries = editor.map_or(&[][..], |e| &e.entries);
-    let has_lists = entries.iter().any(|e| e.field.is_list());
     let saving = editor.is_some_and(|e| e.saving);
     let ready = !saving && editor.is_some_and(|e| e.edit().is_some());
 
-    let rows = keyed_sequence(entries.iter().map(|entry| {
-        let suggestions = editor.and_then(|e| e.suggestions.as_ref());
-        let suggestions = suggestions.filter(|s| s.field == entry.field);
-        keyed(entry.field, entry_row(entry, suggestions, theme))
+    let lines = editor.map_or(&[][..], |e| e.lines).iter().enumerate();
+    let lines = keyed_sequence(lines.map(|(i, line)| {
+        let fields = line.iter().filter_map(|&field| {
+            let editor = editor?;
+            let entry = editor.entries.iter().find(|e| e.field == field)?;
+            let suggestions = editor.suggestions.as_ref().filter(|s| s.field == field);
+            let narrow = field == Field::Year && line.len() == 2;
+            Some(keyed(field, field_view(entry, suggestions, narrow, theme)))
+        });
+        let fields = row(keyed_sequence(fields.collect::<Vec<_>>()))
+            .style(Style::new().width(Size::Fill).gap(10.));
+        keyed(i, fields)
     }));
     let small = move |alpha| label(11., FontWeight::NORMAL, fg.with_alpha(alpha));
     let failed = keyed_sequence(editor.map_or(&[][..], |e| &e.failed).iter().take(4).map(
@@ -374,23 +459,8 @@ pub(super) fn panel(
     ));
 
     column((
-        column((
-            text(title).style(
-                Style::new()
-                    .width(Size::Fill)
-                    .set_text_style(label(15., FontWeight::SEMI_BOLD, fg).ellipsis(Ellipsis::End)),
-            ),
-            text(about).style(Style::new().set_text_style(small(130))),
-        ))
-        .style(Style::new().width(Size::Fill).gap(2.)),
-        column(rows).style(Style::new().width(Size::Fill).gap(8.)),
-        has_lists.then(|| {
-            text("Put a ; between one and the next, if there are several.").style(
-                Style::new()
-                    .padding(Edges::all(0.).left(NAMES + 10.))
-                    .set_text_style(small(120)),
-            )
-        }),
+        editor.map(|e| header(e, theme)),
+        column(lines).style(Style::new().width(Size::Fill).gap(12.)),
         column(failed).style(Style::new().width(Size::Fill).gap(2.)),
         row((
             spacer().style(Style::new().width(Size::Fill)),
@@ -421,11 +491,11 @@ pub(super) fn panel(
     .style(
         Style::new()
             .width(Size::px(WIDTH))
-            .padding(Edges::all(18.))
-            .gap(14.)
+            .padding(Edges::all(20.))
+            .gap(18.)
             .bg_color(theme.bg())
             .border(1., theme.border())
-            .corner_radius(14.)
+            .corner_radius(16.)
             .pointer_events(PointerEvents::Auto),
     )
     // From the whole panel: Tab has left the field by the time it is told.
@@ -434,6 +504,8 @@ pub(super) fn panel(
         Some(StageMsg::Suggest(msg))
     })
 }
+
+const WRONG: Color = mtk::rgba!(220, 60, 60, 255);
 
 /// What Save applies to, or how the last one went.
 fn about(editor: &Editor) -> String {
@@ -445,9 +517,72 @@ fn about(editor: &Editor) -> String {
     }
 }
 
-fn entry_row(
+/// The cover, and what the form is for.
+fn header(editor: &Editor, theme: Theme) -> impl View<StageState, Message = StageMsg> + use<> {
+    let fg = theme.fg();
+    let small = |color| label(11., FontWeight::NORMAL, color);
+    let can_pick = editor.whole_album && !editor.saving;
+    let art = Style::new()
+        .width(Size::px(COVER))
+        .height(Size::px(COVER))
+        .flex_shrink(0.)
+        .corner_radius(10.)
+        .bg_color(fg.with_alpha(10));
+    let art = match &editor.new_cover {
+        Some(new) => Either::Left(image(new.preview.clone()).fit(ObjectFit::Cover).style(art)),
+        None => Either::Right(
+            async_image(editor.cover.clone())
+                .fit(ObjectFit::Cover)
+                .style(art),
+        ),
+    };
+    let pick = editor.whole_album.then(|| {
+        let undo = editor.new_cover.is_some().then(|| {
+            let msg = StageMsg::KeepCover;
+            button("Undo", can_pick, false, fg, theme.bg(), msg)
+        });
+        let pick = button(
+            "Change cover…",
+            can_pick && !editor.picking,
+            false,
+            fg,
+            theme.bg(),
+            StageMsg::PickCover,
+        );
+        row((pick, undo)).style(Style::new().gap(6.).padding(Edges::all(0.).top(8.)))
+    });
+    let error = editor
+        .cover_error
+        .as_ref()
+        .map(|why| text(why).style(Style::new().set_text_style(small(WRONG))));
+
+    row((
+        art,
+        column((
+            text(&editor.title).style(
+                Style::new()
+                    .width(Size::Fill)
+                    .set_text_style(label(17., FontWeight::SEMI_BOLD, fg).ellipsis(Ellipsis::End)),
+            ),
+            text(about(editor)).style(Style::new().set_text_style(small(fg.with_alpha(130)))),
+            error,
+            pick,
+        ))
+        .style(Style::new().width(Size::Fill).flex_shrink(1.).gap(3.)),
+    ))
+    .style(
+        Style::new()
+            .width(Size::Fill)
+            .gap(16.)
+            .align_items(AlignItems::Center),
+    )
+}
+
+/// A field under its name, and what is wrong with it.
+fn field_view(
     entry: &Entry,
     suggestions: Option<&Suggestions>,
+    narrow: bool,
     theme: Theme,
 ) -> impl View<StageState, Message = StageMsg> + use<> {
     let fg = theme.fg();
@@ -457,7 +592,7 @@ fn entry_row(
         .then(|| entry.put_in(&mut Edit::default()).err())
         .flatten();
     let edge = if wrong.is_some() {
-        mtk::rgba!(220, 60, 60, 255)
+        WRONG
     } else {
         theme.slot_edge()
     };
@@ -468,9 +603,9 @@ fn entry_row(
             Style::new()
                 .width(Size::Fill)
                 .flex_shrink(1.)
-                .height(Size::px(30.))
+                .height(Size::px(34.))
                 .padding(Edges::symmetric(10., 0.))
-                .corner_radius(8.)
+                .corner_radius(9.)
                 .bg_color(fg.with_alpha(10))
                 .border(1., edge.with_alpha(if wrong.is_some() { 255 } else { 0 }))
                 .overflow(Overflow::Hidden)
@@ -488,29 +623,35 @@ fn entry_row(
         .on_focus_lost(|_| Some(StageMsg::Suggest(SuggestMsg::Blur)));
     let input = column((input, suggestions.map(|s| suggestion_list(s, theme))))
         .style(Style::new().width(Size::Fill).flex_shrink(1.));
-    let hint = wrong.map(|hint| {
-        text(hint).style(Style::new().flex_shrink(0.).set_text_style(label(
-            11.,
-            FontWeight::NORMAL,
-            edge,
-        )))
+    let note = |note: &str, color| {
+        let style = label(11., FontWeight::NORMAL, color);
+        text(note).style(Style::new().flex_shrink(0.).set_text_style(style))
+    };
+    let hint = match wrong {
+        Some(wrong) => Some(note(wrong, WRONG)),
+        None if field.is_list() => Some(note("separate with ;", fg.with_alpha(90))),
+        None => None,
+    };
+    // What is wrong with a number says what it is.
+    let name = wrong.is_none().then(|| {
+        let style = label(11., FontWeight::MEDIUM, fg.with_alpha(150));
+        text(field.name()).style(Style::new().set_text_style(style))
     });
 
-    row((
-        text(field.name()).style(
+    column((
+        row((name, hint)).style(
             Style::new()
-                .width(Size::px(NAMES))
-                .flex_shrink(0.)
-                .set_text_style(label(12., FontWeight::MEDIUM, fg.with_alpha(160))),
+                .width(Size::Fill)
+                .padding(Edges::symmetric(2., 0.))
+                .justify_content(JustifyContent::SpaceBetween),
         ),
         input,
-        hint,
     ))
     .style(
         Style::new()
-            .width(Size::Fill)
-            .gap(10.)
-            .align_items(AlignItems::Center),
+            .width(if narrow { Size::px(NUMBER) } else { Size::Fill })
+            .flex_shrink(if narrow { 0. } else { 1. })
+            .gap(5.),
     )
 }
 
@@ -543,7 +684,7 @@ fn suggestion_list(
     });
     column(keyed_sequence(names)).style(
         Style::new()
-            .position(PositionStrategy::absolute().top(34.).left(0.))
+            .position(PositionStrategy::absolute().top(38.).left(0.))
             .width(Size::percent(1.))
             .padding(Edges::all(4.))
             .bg_color(theme.bg())
@@ -607,7 +748,7 @@ mod tests {
 
     fn album(read: &[Tags]) -> Editor {
         let files = (0..read.len()).map(|i| format!("{i}").into()).collect();
-        Editor::new("Album".into(), &Field::OF_AN_ALBUM, files, read, vec![])
+        Editor::new("Album".into(), Field::OF_AN_ALBUM, files, read, vec![])
     }
 
     #[test]
@@ -634,6 +775,26 @@ mod tests {
         assert_eq!(mixed(&editor), 2);
         editor.set(Field::Year, "2022".into());
         editor.set(Field::Year, "".into());
+        assert!(editor.edit().is_none());
+    }
+
+    #[test]
+    fn a_picked_cover_is_for_the_form_it_was_picked_from() {
+        let mut editor = album(&[tags(&[], 0), tags(&[], 0)]);
+        assert!(editor.pick().is_none(), "not all of the album");
+        editor.whole_album = true;
+        let id = editor.pick().unwrap();
+        assert!(editor.pick().is_none(), "one dialog at a time");
+
+        let cover = NewCover {
+            picture: Arc::new(lofty::picture::Picture::unchecked(vec![1]).build()),
+            preview: mtk::ImageData::from_rgba8(1, 1, vec![0; 4]).unwrap(),
+        };
+        editor.picked(Uuid::new_v4(), Some(Ok(cover.clone())));
+        assert!(editor.edit().is_none());
+        editor.picked(id, Some(Ok(cover)));
+        assert!(editor.edit().unwrap().cover.is_some());
+        editor.keep_cover();
         assert!(editor.edit().is_none());
     }
 

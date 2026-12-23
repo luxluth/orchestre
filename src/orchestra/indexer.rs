@@ -506,9 +506,14 @@ pub fn split_genres(raw: &str) -> impl Iterator<Item = String> + '_ {
 }
 
 fn pick_cover(tag: &Tag) -> Option<&Picture> {
+    cover_among(tag.pictures()).map(|at| &tag.pictures()[at])
+}
+
+/// Where the cover is among the pictures of a file.
+pub fn cover_among(pictures: &[Picture]) -> Option<usize> {
     COVER_PREFERENCE
         .iter()
-        .find_map(|&kind| tag.get_picture_type(kind))
+        .find_map(|kind| pictures.iter().position(|p| p.pic_type() == *kind))
 }
 
 struct Builder {
@@ -741,7 +746,7 @@ fn extract_cover(album: Id, source: &Path) -> Result<Option<Cover>, Box<dyn std:
         },
     };
 
-    let mut cover = Cover::new(album, &mime);
+    let mut cover = Cover::new(album, &mime, data);
     let path = cover.get_path();
     fs::File::create(&path)?.write_all(data)?;
     cover.swatches = kmeans::extract_album_palette(&path, 5).unwrap_or_default();

@@ -38,7 +38,7 @@ use mtk::{
     },
 };
 
-use self::editor::{Editor, Field, SuggestMsg};
+use self::editor::{Editor, Field, NewCover, SuggestMsg};
 use self::isles::{Room, StageData};
 use self::layout::{COLS, Cells, Column, Gutter, IsleId, Layout, ROWS, Side, Slot};
 use self::menu::{Menu, Subject};
@@ -374,6 +374,12 @@ pub enum StageMsg {
     EditField(Field, String),
     /// The names suggested for the field typed in.
     Suggest(SuggestMsg),
+    /// Asks for a picture to be the cover.
+    PickCover,
+    /// The one picked for the form with this id, if any.
+    CoverPicked(uuid::Uuid, Option<Result<NewCover, String>>),
+    /// Goes back to the cover it has.
+    KeepCover,
     /// Writes what was changed.
     SaveTags,
     /// It is done, but for these files.
@@ -769,6 +775,7 @@ impl StageState {
             | StageMsg::Settings(_)
             | StageMsg::Pick(_)
             | StageMsg::EditTags(_)
+            | StageMsg::PickCover
             | StageMsg::SaveTags
             | StageMsg::ToggleLike(_) => {}
             StageMsg::OpenMenu(menu) => {
@@ -788,6 +795,16 @@ impl StageState {
             StageMsg::Suggest(msg) => {
                 if let Some(editor) = &mut self.editor {
                     editor.suggest(msg);
+                }
+            }
+            StageMsg::CoverPicked(id, cover) => {
+                if let Some(editor) = &mut self.editor {
+                    editor.picked(id, cover);
+                }
+            }
+            StageMsg::KeepCover => {
+                if let Some(editor) = &mut self.editor {
+                    editor.keep_cover();
                 }
             }
             StageMsg::TagsSaved(failed) => {
