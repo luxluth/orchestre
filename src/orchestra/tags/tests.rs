@@ -72,6 +72,7 @@ fn every_field_can_change() {
         track: Some(7),
         disc: Some(2),
         cover: None,
+        lyrics: None,
     };
     for song in folder.songs() {
         let sound_before = sound(&song);
@@ -188,6 +189,7 @@ fn an_empty_field_is_taken_out() {
         track: Some(0),
         disc: Some(0),
         cover: None,
+        lyrics: None,
     };
     for song in folder.songs() {
         let before = tag_of(&song);
@@ -297,4 +299,36 @@ fn an_mp3_keeps_what_only_it_can_hold() {
             .iter()
             .any(|item| item.contains("La la la"))
     );
+}
+
+#[test]
+fn lyrics_go_where_they_are_read_from() {
+    let folder = Folder::new();
+    let words = "[00:01.00]Première ligne\n[00:02.50]米津玄師\n";
+    let edit = |file: Option<&Path>, text: &str| Edit {
+        lyrics: Some(NewLyrics {
+            file: file.map(Path::to_path_buf),
+            text: text.into(),
+        }),
+        ..Default::default()
+    };
+    for song in folder.songs() {
+        let keys = edit(None, "").keys();
+        let before = tag_of(&song);
+        write(&song, &edit(None, words)).unwrap();
+        assert_eq!(read(&song).unwrap().lyrics, words, "{}", song.display());
+        assert_eq!(others(&tag_of(&song), &keys), others(&before, &keys));
+        write(&song, &edit(None, "")).unwrap();
+        assert_eq!(read(&song).unwrap().lyrics, "", "{}", song.display());
+    }
+
+    // With a file beside it, the song itself is not touched.
+    let song = folder.0.join("tone.mp3");
+    let file = folder.0.join("tone.lrc");
+    fs::write(&file, "[00:01.00]Old").unwrap();
+    let before = fs::read(&song).unwrap();
+    write(&song, &edit(Some(&file), words)).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), words);
+    assert_eq!(fs::read(&song).unwrap(), before);
+    assert_eq!(folder.files(), 4, "no copy is left behind");
 }

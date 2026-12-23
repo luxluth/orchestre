@@ -1,7 +1,10 @@
 //! A song's lyrics: from a lyrics file beside it (`.lrc`, `.ttml` or
 //! `.lyricsfile.yaml`), or from its tags.
 
-use std::time::Duration;
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use crate::orchestra::track::{Id, Song};
 
@@ -79,19 +82,16 @@ impl Lyrics {
     /// first (`.lrc`, then `.ttml`, then `.lyricsfile.yaml`), then the
     /// lyrics in its tags. `None` when it has none, or they are blank.
     pub fn load(song: &Song) -> Option<Lyrics> {
-        let path = &song.file_path;
-        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
-        let sidecars = [
-            Some(path.with_extension("lrc")),
-            Some(path.with_extension("ttml")),
-            stem.map(|stem| path.with_file_name(format!("{stem}.lyricsfile.yaml"))),
-        ];
-        sidecars
-            .into_iter()
-            .flatten()
-            .filter_map(|p| std::fs::read_to_string(p).ok())
+        files_beside(&song.file_path)
+            .map(|(_, text)| text)
             .chain(song.embedded_lyrics.clone())
             .find_map(|text| Lyrics::parse(song.id, &text))
+    }
+
+    /// The lyrics file that [`Lyrics::load`] takes for the song at `path`,
+    /// and what it holds.
+    pub fn file_of(path: &Path) -> Option<(PathBuf, String)> {
+        files_beside(path).find(|(_, text)| Lyrics::parse(Id::Unresolved, text).is_some())
     }
 
     /// Timed lines when the text holds any (LRC, TTML or Lyricsfile, told
@@ -258,6 +258,19 @@ impl Lyrics {
             (a, b) => a.or(b),
         }
     }
+}
+
+/// The lyrics files beside the song at `path`, the one to take first first.
+fn files_beside(path: &Path) -> impl Iterator<Item = (PathBuf, String)> {
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+    [
+        Some(path.with_extension("lrc")),
+        Some(path.with_extension("ttml")),
+        stem.map(|stem| path.with_file_name(format!("{stem}.lyricsfile.yaml"))),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|p| std::fs::read_to_string(&p).ok().map(|text| (p, text)))
 }
 
 /// A line of music notes only, as `♪` or `♫ ♫`: an instrumental passage

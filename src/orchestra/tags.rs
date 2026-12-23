@@ -19,7 +19,7 @@ use lofty::{
     config::WriteOptions,
     error::FileParseError,
     file::{AudioFile, FileType, TaggedFile, TaggedFileExt},
-    id3::v2::{Frame, FrameId, Id3v2Tag, TextInformationFrame},
+    id3::v2::{Frame, FrameId, Id3v2Tag, TextInformationFrame, UnsynchronizedTextFrame},
     mpeg::MpegFile,
     picture::Picture,
     tag::{
@@ -29,7 +29,7 @@ use lofty::{
 };
 use uuid::Uuid;
 
-use super::indexer::{cover_among, lenient, open_tagged, read_tagged, split_genres};
+use super::indexer::{cover_among, lenient, lyrics_in, open_tagged, read_tagged, split_genres};
 
 /// What to change: a field that is `None` stays as it is, and an empty one is
 /// taken out.
@@ -45,6 +45,14 @@ pub struct Edit {
     pub track: Option<u32>,
     pub disc: Option<u32>,
     pub cover: Option<Arc<Picture>>,
+    pub lyrics: Option<NewLyrics>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewLyrics {
+    /// The lyrics file they go in, rather than the tags.
+    pub file: Option<PathBuf>,
+    pub text: String,
 }
 
 /// What a file says of itself. A field it does not have is empty, or zero.
@@ -58,6 +66,7 @@ pub struct Tags {
     pub year: u16,
     pub track: u32,
     pub disc: u32,
+    pub lyrics: String,
 }
 
 /// The tags of the file at `path`, for all but its artists: only the library
@@ -77,6 +86,7 @@ pub fn read(path: &Path) -> Result<Tags, Box<dyn Error + Send + Sync>> {
         year: tag.date().map_or(0, |date| date.year),
         track: tag.track().unwrap_or(0),
         disc: tag.disk().unwrap_or(0),
+        lyrics: lyrics_in(&tag).unwrap_or_default().to_string(),
     })
 }
 
@@ -89,8 +99,28 @@ pub fn reason(error: &(dyn Error + 'static)) -> String {
     error.to_string()
 }
 
-/// Changes the tags of the file at `path`.
+/// Changes the tags of the file at `path`, and the lyrics file beside it.
 pub fn write(path: &Path, edit: &Edit) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let mut edit = edit.clone();
+    if let Some(NewLyrics {
+        file: Some(file),
+        text,
+    }) = &edit.lyrics
+    {
+        let file = fs::canonicalize(file)?;
+        let copy = Copy::of(&file)?;
+        fs::write(&copy.0, text)?;
+        File::open(&copy.0)?.sync_all()?;
+        copy.take_the_place_of(&file)?;
+        edit.lyrics = None;
+    }
+    if edit == Edit::default() {
+        return Ok(());
+    }
+    write_tags(path, &edit)
+}
+
+fn write_tags(path: &Path, edit: &Edit) -> Result<(), Box<dyn Error + Send + Sync>> {
     // A link stays one: it is the file it leads to that changes.
     let path = fs::canonicalize(path)?;
     let before = open_tagged(&path)?;
@@ -218,6 +248,9 @@ trait Fields: Accessor {
     fn set_all(&mut self, key: ItemKey, values: &[String]);
 
     fn set_cover(&mut self, cover: &Picture);
+
+    /// Takes them out if `text` is empty.
+    fn set_lyrics(&mut self, text: &str);
 }
 
 impl Fields for Tag {
@@ -231,6 +264,11 @@ impl Fields for Tag {
     fn set_cover(&mut self, cover: &Picture) {
         let at = cover_among(self.pictures()).unwrap_or(usize::MAX);
         self.set_picture(at, cover.clone());
+    }
+
+    fn set_lyrics(&mut self, text: &str) {
+        self.remove_key(ItemKey::UnsyncLyrics);
+        self.set_all(ItemKey::Lyrics, &[text.to_string()]);
     }
 }
 
@@ -286,6 +324,30 @@ impl Fields for Id3v2Tag {
             self.insert_picture(picture);
         }
     }
+
+    fn set_lyrics(&mut self, text: &str) {
+        let id = FrameId::Valid("USLT".into());
+        let mut frames: Vec<_> = self.remove(&id).collect();
+        if text.is_empty() {
+            return;
+        }
+        // The first is the one shown; the others can be translations.
+        match frames.first_mut() {
+            Some(Frame::UnsynchronizedText(first)) => {
+                first.encoding = TextEncoding::UTF8;
+                first.content = text.to_string().into();
+            }
+            _ => frames.push(Frame::UnsynchronizedText(UnsynchronizedTextFrame::new(
+                TextEncoding::UTF8,
+                UNKNOWN_LANGUAGE,
+                String::new(),
+                text.to_string(),
+            ))),
+        }
+        for frame in frames {
+            self.insert(frame);
+        }
+    }
 }
 
 impl Edit {
@@ -331,6 +393,9 @@ impl Edit {
         if let Some(cover) = &self.cover {
             tag.set_cover(cover);
         }
+        if let Some(lyrics) = &self.lyrics {
+            tag.set_lyrics(&lyrics.text);
+        }
     }
 
     /// What it may change in a tag. A number goes with its total.
@@ -361,6 +426,10 @@ impl Edit {
             self.disc.is_some(),
             &[ItemKey::DiscNumber, ItemKey::DiscTotal],
         );
+        add(
+            self.lyrics.is_some(),
+            &[ItemKey::Lyrics, ItemKey::UnsyncLyrics],
+        );
         keys
     }
 
@@ -382,6 +451,10 @@ impl Edit {
             asked.is_none_or(|asked| asked == held.unwrap_or(0))
         };
         let year = tag.date().map(|d| d.year as u32);
+        let lyrics = self
+            .lyrics
+            .as_ref()
+            .is_none_or(|asked| asked.text == lyrics_in(tag).unwrap_or_default());
         [
             (text(ItemKey::TrackTitle, &self.title), "title"),
             (text(ItemKey::AlbumTitle, &self.album), "album"),
@@ -394,6 +467,7 @@ impl Edit {
             (number(self.year.map(u32::from), year), "year"),
             (number(self.track, tag.track()), "track number"),
             (number(self.disc, tag.disk()), "disc number"),
+            (lyrics, "lyrics"),
         ]
         .into_iter()
         .find_map(|(held, field)| (!held).then_some(field))

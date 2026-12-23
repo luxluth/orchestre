@@ -422,6 +422,12 @@ fn handle(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
         let replan = jumped || state.player.is_playing() != was_playing;
         return sync_lyrics(state, replan);
     }
+    if let AppMsg::Orchestra(OrchestraMsg::TagsWritten(_)) = msg {
+        apply(state, msg);
+        // The lyrics can be among what was changed.
+        state.lyrics_song = None;
+        return sync_lyrics(state, false);
+    }
     if let AppMsg::Escape = msg {
         if state.current_page == Page::Stage && state.stage.can_dismiss() {
             state.stage.update(StageMsg::Dismiss);
@@ -451,11 +457,14 @@ fn sync_lyrics(state: &mut Supervisor, replan: bool) -> Option<Command<AppMsg>> 
     if state.lyrics_song != song {
         state.lyrics_song = song;
         let library = state.library.get();
-        state.lyrics.set(
-            song.and_then(|id| library.orchestra.get_song(&id))
-                .and_then(Lyrics::load)
-                .map(Arc::new),
-        );
+        let lyrics = song
+            .and_then(|id| library.orchestra.get_song(&id))
+            .and_then(Lyrics::load)
+            .map(Arc::new);
+        // Set again, the same ones would lose their place.
+        if lyrics != state.lyrics.get() {
+            state.lyrics.set(lyrics);
+        }
         replan = true;
     }
     let Some(lyrics) = state.lyrics.get() else {

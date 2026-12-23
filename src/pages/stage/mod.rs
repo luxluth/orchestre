@@ -38,7 +38,7 @@ use mtk::{
     },
 };
 
-use self::editor::{Editor, Field, NewCover, SuggestMsg};
+use self::editor::{Editor, Field, LyricsMsg, NewCover, SuggestMsg};
 use self::isles::{Room, StageData};
 use self::layout::{COLS, Cells, Column, Gutter, IsleId, Layout, ROWS, Side, Slot};
 use self::menu::{Menu, Subject};
@@ -374,6 +374,7 @@ pub enum StageMsg {
     EditField(Field, String),
     /// The names suggested for the field typed in.
     Suggest(SuggestMsg),
+    EditLyrics(LyricsMsg),
     /// Asks for a picture to be the cover.
     PickCover,
     /// The one picked for the form with this id, if any.
@@ -802,6 +803,11 @@ impl StageState {
                     editor.picked(id, cover);
                 }
             }
+            StageMsg::EditLyrics(msg) => {
+                if let Some(editor) = &mut self.editor {
+                    editor.edit_lyrics(msg);
+                }
+            }
             StageMsg::KeepCover => {
                 if let Some(editor) = &mut self.editor {
                     editor.keep_cover();
@@ -1037,6 +1043,9 @@ fn icon_button(
         )
         .on_event(EventKind::Click, move |_| Some(msg.clone()))
 }
+
+/// The width of the outline of the field typed in.
+const FOCUS_RING: f32 = 1.5;
 
 fn label(size: f32, weight: FontWeight, color: mtk::Color) -> TextStyle {
     TextStyle::new()
@@ -1462,7 +1471,8 @@ fn top_bar(
                         .font_family(InterVariable.name())
                         .color(fg),
                 )
-                .on_focus(|s| s.border(1., theme.slot_edge())),
+                .on_focus(|s| s.border(1., theme.slot_edge()))
+                .focus_ring(FOCUS_RING, theme.focus()),
         )
         .adapt(StageState::query, StageMsg::Search);
 

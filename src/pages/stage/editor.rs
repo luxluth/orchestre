@@ -2,6 +2,7 @@
 //! written until Save, and then only the fields that were changed.
 
 mod cover;
+mod lyrics;
 mod suggest;
 
 use std::{path::PathBuf, sync::Arc};
@@ -19,13 +20,17 @@ use mtk::{
     winit::keyboard::{Key, NamedKey},
 };
 
-use self::suggest::{Names, Suggestions};
 pub use self::{
     cover::{NewCover, pick as pick_cover},
+    lyrics::LyricsMsg,
     suggest::SuggestMsg,
 };
+use self::{
+    lyrics::LyricsForm,
+    suggest::{Names, Suggestions},
+};
 use super::{
-    InterVariable, StageMsg, StageState,
+    FOCUS_RING, InterVariable, StageMsg, StageState,
     isles::{album_art, album_songs},
     label,
     menu::Subject,
@@ -226,10 +231,15 @@ impl Request {
                 Err(e) => failed.push((path, tags::reason(&*e))),
             }
         }
+        // Those of an album are not edited together.
+        let track = self.lines == Field::OF_A_TRACK;
+        let lyrics = files.first().zip(read.first()).filter(|_| track);
+        let lyrics = lyrics.map(|(path, tags)| LyricsForm::read(path, &tags.lyrics));
         let mut editor = Editor::new(self.title, self.lines, files, &read, failed);
         editor.names = Arc::new(self.names);
         editor.cover = self.cover;
         editor.whole_album = self.whole_album;
+        editor.lyrics = lyrics;
         editor
     }
 }
@@ -255,6 +265,7 @@ pub struct Editor {
     /// The names to suggest from.
     names: Arc<Names>,
     suggestions: Option<Suggestions>,
+    lyrics: Option<LyricsForm>,
 }
 
 impl Editor {
@@ -292,6 +303,7 @@ impl Editor {
             failed,
             names: Arc::default(),
             suggestions: None,
+            lyrics: None,
         }
     }
 
@@ -344,6 +356,13 @@ impl Editor {
         }
     }
 
+    pub fn edit_lyrics(&mut self, msg: LyricsMsg) {
+        if let Some(lyrics) = self.lyrics.as_mut().filter(|_| !self.saving) {
+            self.suggestions = None;
+            lyrics.update(msg);
+        }
+    }
+
     pub fn is_suggesting(&self) -> bool {
         self.suggestions.is_some()
     }
@@ -384,6 +403,7 @@ impl Editor {
     fn edit(&self) -> Option<Edit> {
         let mut edit = Edit {
             cover: self.new_cover.as_ref().map(|c| c.picture.clone()),
+            lyrics: self.lyrics.as_ref().and_then(LyricsForm::edit),
             ..Default::default()
         };
         for entry in self.entries.iter().filter(|e| e.changed()) {
@@ -458,9 +478,16 @@ pub(super) fn panel(
         },
     ));
 
+    let form = editor.and_then(|e| e.lyrics.as_ref());
+    let page = match form.filter(|form| form.shown) {
+        Some(form) => Either::Left(lyrics::page(form, theme)),
+        None => Either::Right(column(lines).style(Style::new().width(Size::Fill).gap(12.))),
+    };
+
     column((
         editor.map(|e| header(e, theme)),
-        column(lines).style(Style::new().width(Size::Fill).gap(12.)),
+        form.map(|form| lyrics::tabs(form, fg)),
+        page,
         column(failed).style(Style::new().width(Size::Fill).gap(2.)),
         row((
             spacer().style(Style::new().width(Size::Fill)),
@@ -615,7 +642,15 @@ fn field_view(
                         .font_family(InterVariable.name())
                         .color(fg),
                 )
-                .on_focus(move |s| s.border(1., edge)),
+                .on_focus(move |s| s.border(1., edge))
+                .focus_ring(
+                    FOCUS_RING,
+                    if wrong.is_some() {
+                        WRONG
+                    } else {
+                        theme.focus()
+                    },
+                ),
         )
         .adapt(lens(move |state| text_of(state, field)), move |text| {
             StageMsg::EditField(field, text)

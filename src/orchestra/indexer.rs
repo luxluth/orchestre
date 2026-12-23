@@ -325,7 +325,7 @@ fn read_track_meta_inner(path: &Path) -> Result<TrackMeta, FileParseError> {
         track_total: tag.track_total(),
         disc: tag.disk().filter(|n| *n > 0),
         disc_total: tag.disk_total(),
-        lyrics: tag.get_string(ItemKey::Lyrics).map(str::to_string),
+        lyrics: lyrics_in(tag).map(str::to_string),
         encoder: tag.get_string(ItemKey::EncoderSettings).map(str::to_string),
 
         duration: properties.duration(),
@@ -503,6 +503,12 @@ pub fn split_genres(raw: &str) -> impl Iterator<Item = String> + '_ {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+/// An MP3 has its lyrics under the second name only.
+pub fn lyrics_in(tag: &Tag) -> Option<&str> {
+    let text = |key| tag.get_string(key).filter(|text| !text.trim().is_empty());
+    text(ItemKey::Lyrics).or_else(|| text(ItemKey::UnsyncLyrics))
 }
 
 fn pick_cover(tag: &Tag) -> Option<&Picture> {

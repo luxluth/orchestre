@@ -40,6 +40,8 @@ impl Theme {
     // Where a moved isle will land.
     colored!(slot, clr!(0x151515FF), clr!(0xE9E9E9FF));
     colored!(slot_edge, clr!(0x3A3A3AFF), clr!(0xC4C4C4FF));
+    // Around the field being typed in.
+    colored!(focus, clr!(0x8A8A8AFF), clr!(0x8C8C8CFF));
     // The played part of the song behind the mini player: opaque, since
     // a translucent fg reads very differently on dark and light.
     colored!(played_wash, clr!(0x262626FF), clr!(0xEDEDEDFF));
