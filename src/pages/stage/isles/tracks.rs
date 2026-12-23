@@ -14,8 +14,8 @@ use mtk::{
 use super::{
     Body, Library, Room, StageData,
     common::{
-        artist_links, artists_of, cell, glyph, hit, link, links, note, plays_text, scrollbar,
-        style_text,
+        artist_links, artists_of, cell, glyph, hit, hit_genre, link, links, note, plays_text,
+        scrollbar, style_text,
     },
 };
 use crate::{
@@ -223,6 +223,7 @@ fn songs_matching<'a>(query: &str, library: &'a Library) -> impl Iterator<Item =
             q.is_empty()
                 || hit(&q, &s.title)
                 || hit(&q, &artists_of(s, orch))
+                || hit_genre(&q, &s.genres, orch)
                 || s.album
                     .and_then(|a| orch.get_album(&a))
                     .is_some_and(|a| hit(&q, &a.name))

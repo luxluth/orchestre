@@ -128,8 +128,10 @@ fn kind_name(kind: IsleKind) -> String {
         IsleKind::Albums => "albums".into(),
         IsleKind::Tracks => "tracks".into(),
         IsleKind::Artists => "artists".into(),
+        IsleKind::Genres => "genres".into(),
         IsleKind::Album(id) => format!("album {}", hex(id)),
         IsleKind::Artist(id) => format!("artist {}", hex(id)),
+        IsleKind::Genre(id) => format!("genre {}", hex(id)),
     }
 }
 
@@ -142,12 +144,14 @@ fn parse_kind(name: &str) -> Option<IsleKind> {
         "albums" => IsleKind::Albums,
         "tracks" => IsleKind::Tracks,
         "artists" => IsleKind::Artists,
+        "genres" => IsleKind::Genres,
         _ => {
             let (kind, id) = name.split_once(' ')?;
             let id = unhex(id.trim())?;
             match kind {
                 "album" => IsleKind::Album(id),
                 "artist" => IsleKind::Artist(id),
+                "genre" => IsleKind::Genre(id),
                 _ => return None,
             }
         }
@@ -189,13 +193,14 @@ mod tests {
     fn details_and_orders_are_kept() {
         let album = Id::from_bytes("album");
         let text = format!(
-            "column = 12\nisle = albums, 2, year\nisle = album {}, 4\n",
+            "column = 12\nisle = albums, 2, year\nisle = album {0}, 2\nisle = genre {0}, 2\n",
             hex(album)
         );
         let (_, isles) = parse(&text).unwrap();
         assert_eq!(isles[0].kind, IsleKind::Albums);
         assert_eq!(isles[0].by, 1);
         assert_eq!(isles[1].kind, IsleKind::Album(album));
+        assert_eq!(isles[2].kind, IsleKind::Genre(album));
     }
 
     #[test]

@@ -332,7 +332,12 @@ pub fn build_metadata(
         }
 
         if !album.genres.is_empty() {
-            let genres: Vec<String> = album.genres.iter().cloned().collect();
+            let genres: Vec<String> = album
+                .genres
+                .iter()
+                .filter_map(|id| orch.get_genre(id))
+                .map(|g| g.name.clone())
+                .collect();
             insert(&mut map, "xesam:genre", Variant::from(genres));
         }
 

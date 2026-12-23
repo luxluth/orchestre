@@ -25,7 +25,7 @@ use super::{
     Utils,
     di::Di,
     kmeans,
-    track::{Album, Artist, Cover, Id, IdKey, MusicCollection, Song, Timestamp},
+    track::{Album, Artist, Cover, Genre, Id, IdKey, MusicCollection, Song, Timestamp},
 };
 use lofty::{
     config::{ParseOptions, ParsingMode},
@@ -71,6 +71,37 @@ pub fn album_id(name: &str, album_artist: &str) -> Id {
         name_key(name),
         name_key(album_artist)
     ))
+}
+
+/// Genres are written in more ways than names: "Hip-Hop", "hip hop" and
+/// "HipHop" are one, and so are "R&B" and "RnB".
+pub fn genre_id(name: &str) -> Id {
+    let key: String = name
+        .to_lowercase()
+        .replace('&', " n ")
+        .split(|c: char| !c.is_alphanumeric())
+        .map(|word| if word == "and" { "n" } else { word })
+        .collect();
+    Id::from_bytes(format!("genre\0{key}"))
+}
+
+/// A genre as it is shown: one written without any capital gets them.
+fn genre_name(raw: &str) -> String {
+    if raw.chars().any(char::is_uppercase) {
+        return raw.to_string();
+    }
+    let mut starts = true;
+    raw.chars()
+        .flat_map(|c| {
+            let shown: Vec<char> = if starts {
+                c.to_uppercase().collect()
+            } else {
+                vec![c]
+            };
+            starts = !c.is_alphanumeric() && c != '\'';
+            shown
+        })
+        .collect()
 }
 
 /// Of two spellings of a name, the one to show: mixed case over all caps or
@@ -505,6 +536,19 @@ impl Builder {
         id
     }
 
+    fn genre(&mut self, raw: &str) -> Id {
+        let id = genre_id(raw);
+        let name = genre_name(raw);
+        let genre = self.collection.genres.entry(id).or_insert_with(|| Genre {
+            id,
+            name: name.clone(),
+        });
+        if better_spelling(&genre.name, &name) {
+            genre.name = name;
+        }
+        id
+    }
+
     fn add_track(&mut self, meta: TrackMeta) {
         let id = song_id(&meta.path);
 
@@ -516,6 +560,14 @@ impl Builder {
         });
 
         let artists: Vec<Id> = meta.artists.iter().map(|a| self.artist(a)).collect();
+
+        let mut genres: Vec<Id> = Vec::with_capacity(meta.genres.len());
+        for raw in &meta.genres {
+            let genre = self.genre(raw);
+            if !genres.contains(&genre) {
+                genres.push(genre);
+            }
+        }
 
         let mut song = Song::new(id, meta.path.clone());
         song.title = title;
@@ -529,8 +581,16 @@ impl Builder {
         song.created_at = meta.created_at;
 
         if let Some(album_name) = meta.album.as_deref() {
-            song.album = Some(self.add_to_album(album_name, &meta, id));
+            let album = self.add_to_album(album_name, &meta, id);
+            song.album = Some(album);
+            let album = self.collection.albums.get_mut(&album).unwrap();
+            for genre in &genres {
+                if !album.genres.contains(genre) {
+                    album.genres.push(*genre);
+                }
+            }
         }
+        song.genres = genres;
 
         self.collection.songs.insert(id, song);
     }
@@ -559,7 +619,6 @@ impl Builder {
             album.name = name.to_string();
         }
         album.songs.push(song);
-        album.genres.extend(meta.genres.iter().cloned());
         album.date = album.date.or(meta.date);
         album.songs_count = album.songs_count.max(meta.track_total.unwrap_or(0));
         album.disc_total = album.disc_total.max(meta.disc_total.unwrap_or(1));
@@ -792,6 +851,77 @@ mod tests {
     fn genre_splitting() {
         let g: Vec<_> = split_genres("Hip Hop; Jazz/Soul,,").collect();
         assert_eq!(g, ["Hip Hop", "Jazz", "Soul"]);
+    }
+
+    #[test]
+    fn genres_are_one_however_they_are_written() {
+        for (a, b) in [
+            ("Hip-Hop", "hip hop"),
+            ("HipHop", "Hip Hop"),
+            ("R&B", "RnB"),
+            ("Drum and Bass", "Drum & Bass"),
+            ("K-Pop", "k-pop"),
+        ] {
+            assert_eq!(genre_id(a), genre_id(b), "{a} and {b}");
+        }
+        for (a, b) in [("K-Pop", "Pop"), ("Rock", "K-Rock"), ("Rap", "R&B")] {
+            assert_ne!(genre_id(a), genre_id(b), "{a} and {b}");
+        }
+        assert_eq!(genre_name("j-pop"), "J-Pop");
+        assert_eq!(genre_name("city pop"), "City Pop");
+        assert_eq!(genre_name("children's"), "Children's");
+        assert_eq!(genre_name("R&B"), "R&B");
+    }
+
+    #[test]
+    fn an_album_has_the_genres_of_its_songs() {
+        let mut builder = Builder::new();
+        for (path, genres) in [
+            ("a", vec!["hip hop", "Jazz"]),
+            ("b", vec!["Hip-Hop", "HIP HOP"]),
+            ("c", vec![]),
+        ] {
+            builder.add_track(TrackMeta {
+                album: Some("Album".into()),
+                genres: genres.into_iter().map(String::from).collect(),
+                ..TrackMeta::nameless(path)
+            });
+        }
+        let c = &builder.collection;
+        let (hip_hop, jazz) = (genre_id("Hip Hop"), genre_id("Jazz"));
+        let genres_of = |path: &str| c.songs[&song_id(Path::new(path))].genres.clone();
+        assert_eq!(genres_of("a"), [hip_hop, jazz]);
+        assert_eq!(genres_of("b"), [hip_hop]);
+        assert_eq!(genres_of("c"), []);
+        assert_eq!(c.albums.values().next().unwrap().genres, [hip_hop, jazz]);
+        assert_eq!(c.genres.len(), 2);
+    }
+
+    impl TrackMeta {
+        /// A file without any tag.
+        fn nameless(path: &str) -> TrackMeta {
+            TrackMeta {
+                path: path.into(),
+                modified: None,
+                created_at: 0,
+                title: None,
+                artists: vec![],
+                artists_exact: false,
+                album: None,
+                album_artist: None,
+                genres: vec![],
+                date: None,
+                track: None,
+                track_total: None,
+                disc: None,
+                disc_total: None,
+                lyrics: None,
+                encoder: None,
+                duration: Duration::ZERO,
+                bitrate: 0,
+                has_cover: false,
+            }
+        }
     }
 
     fn resolve(raw: &str, album_artists: &[&str]) -> Vec<String> {

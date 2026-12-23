@@ -24,7 +24,7 @@ const PRELOAD_WINDOW: Duration = Duration::from_secs(3);
 /// preloading).
 const HEARTBEAT: Duration = Duration::from_millis(500);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct QueueItem {
     pub queue_id: Uuid,
     pub song_id: Id,
@@ -109,7 +109,7 @@ pub struct MusicPlayer {
 /// How much playing time may go unsaved: a crash loses at most this much.
 const SAVE_EVERY_MS: u64 = 2000;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum QueueKind {
     Normal,
     Override,

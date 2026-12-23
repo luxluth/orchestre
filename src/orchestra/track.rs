@@ -1,9 +1,4 @@
-use std::{
-    collections::{HashMap, HashSet},
-    fmt::Debug,
-    path::PathBuf,
-    time::Duration,
-};
+use std::{collections::HashMap, fmt::Debug, path::PathBuf, time::Duration};
 
 use bincode::{Decode, Encode};
 use lofty::picture::MimeType;
@@ -52,12 +47,19 @@ pub struct Artist {
     pub name: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Decode, Encode)]
+pub struct Genre {
+    pub id: Id,
+    pub name: String,
+}
+
 #[derive(Debug, Decode, Encode, Clone, PartialEq, Eq)]
 pub struct Song {
     pub id: Id,
     pub title: String,
     pub file_path: PathBuf,
     pub artists: Vec<Id>,
+    pub genres: Vec<Id>,
     pub track: u32,
     pub disc: u32,
     pub embedded_lyrics: Option<String>,
@@ -76,6 +78,7 @@ impl Song {
             title: String::new(),
             file_path,
             artists: vec![],
+            genres: vec![],
             track: 0,
             disc: 1,
             embedded_lyrics: None,
@@ -161,7 +164,8 @@ impl std::fmt::Display for Timestamp {
 pub struct Album {
     pub id: Id,
     pub name: String,
-    pub genres: HashSet<String>,
+    /// Those of its songs, each once.
+    pub genres: Vec<Id>,
     pub artist: Option<Id>,
     pub date: Option<Timestamp>,
     pub songs: Vec<Id>,
@@ -175,7 +179,7 @@ impl Album {
         Self {
             id,
             name: String::new(),
-            genres: HashSet::new(),
+            genres: vec![],
             artist: None,
             date: None,
             songs: vec![],
@@ -234,6 +238,7 @@ pub struct MusicCollection {
     pub albums: HashMap<Id, Album>,
     pub songs: HashMap<Id, Song>,
     pub covers: HashMap<Id, Cover>,
+    pub genres: HashMap<Id, Genre>,
 }
 impl MusicCollection {
     pub fn new() -> Self {
@@ -246,6 +251,7 @@ impl MusicCollection {
             && self.albums == other.albums
             && self.artists == other.artists
             && self.covers == other.covers
+            && self.genres == other.genres
     }
 }
 

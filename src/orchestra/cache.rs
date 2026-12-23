@@ -19,7 +19,8 @@ const MAGIC: &[u8; 4] = b"ORCH";
 /// Current cache format version.
 ///
 /// - 1: first versioned format (no search index, no `Id::Number`).
-pub const VERSION: u32 = 1;
+/// - 2: genres have ids, and songs have genres.
+pub const VERSION: u32 = 2;
 
 const HEADER_LEN: usize = MAGIC.len() + size_of::<u32>();
 

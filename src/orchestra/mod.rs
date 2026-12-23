@@ -6,7 +6,7 @@ use std::{
 };
 
 use di::Di;
-use track::{Album, Artist, Cover, Id, IdKey, MusicCollection, Song};
+use track::{Album, Artist, Cover, Genre, Id, IdKey, MusicCollection, Song};
 
 pub mod audio;
 pub mod cache;
@@ -129,6 +129,10 @@ impl Orchestra {
 
     pub fn get_artist(&self, id: &Id) -> Option<&Artist> {
         self.collection.artists.get(id)
+    }
+
+    pub fn get_genre(&self, id: &Id) -> Option<&Genre> {
+        self.collection.genres.get(id)
     }
 
     pub fn get_album(&self, id: &Id) -> Option<&Album> {

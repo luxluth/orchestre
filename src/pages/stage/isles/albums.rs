@@ -1,4 +1,7 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use mtk::{
     Color, Edges, JustifyContent, ObjectFit, Overflow, Size, Style, TransitionProperty,
@@ -14,10 +17,13 @@ use mtk::{
 
 use super::{
     Body, Library, Room, StageData,
-    common::{album_art, cell, hit, note, scrollbar, style_text},
+    common::{album_art, cell, hit, hit_genre, note, scrollbar, style_text},
 };
 use crate::{
-    orchestra::track::{Album, Id},
+    orchestra::{
+        Orchestra,
+        track::{Album, Genre, Id},
+    },
     pages::{
         player::FLIGHT,
         stage::{
@@ -37,6 +43,8 @@ enum Tile {
     /// albums, which the tile looks up).
     Year(i32),
     Artist(Id),
+    /// A genre, or the albums without one.
+    Genre(Option<Id>),
     /// Ends a row early, so that the next group starts on its own row; its
     /// place in the grid tells it from the others.
     Gap(usize),
@@ -51,7 +59,7 @@ pub(super) fn meta(query: &str, data: &StageData) -> String {
 }
 
 /// Every album matching the search, as a grid of covers sized to the isle:
-/// by name, by year and by artist (each group opened by a tile with its
+/// by name, by year, by artist and by genre (each group opened by a tile with its
 /// name), or by the color of the cover. Clicking one opens it.
 pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
     let params = (by, query.to_string(), room.w, room.fg, room.id);
@@ -61,7 +69,7 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
         let library = data.library.get();
         let orch = library.orchestra.clone();
         // Only the order by plays depends on them.
-        let listening = (by == 4).then(|| data.listening.get());
+        let listening = (by == 5).then(|| data.listening.get());
         let plays_of = |a: &Album| listening.as_ref().map_or(0, |l| l.plays_of(&a.songs));
         let mut albums = albums_matching(query, &library);
         if albums.is_empty() {
@@ -91,30 +99,32 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
         match by {
             1 => albums.sort_by_cached_key(|a| (std::cmp::Reverse(year(a)), a.name.to_lowercase())),
             2 => albums.sort_by_cached_key(|a| (artist_name(a), year(a))),
-            3 => albums.sort_by_cached_key(|a| {
+            4 => albums.sort_by_cached_key(|a| {
                 let (_, tint) = album_art(Some(a), &orch, fg);
                 hue_key(tint)
             }),
-            4 => albums
+            5 => albums
                 .sort_by_cached_key(|a| (std::cmp::Reverse(plays_of(a)), a.name.to_lowercase())),
             _ => albums.sort_by_cached_key(|a| a.name.to_lowercase()),
         }
         // Under each cover, its plays when ordered by them, else its artist.
         let plays: Option<Arc<HashMap<Id, u32>>> =
-            (by == 4).then(|| Arc::new(albums.iter().map(|a| (a.id, plays_of(a))).collect()));
+            (by == 5).then(|| Arc::new(albums.iter().map(|a| (a.id, plays_of(a))).collect()));
 
         // Lay the tiles out, a group starting on a fresh row with its label.
         let mut tiles: Vec<Tile> = Vec::with_capacity(albums.len() + 16);
         let mut last: Option<Tile> = None;
-        for a in &albums {
-            let head = match by {
-                1 => Some(Tile::Year(year(a))),
-                2 => a.artist.map(Tile::Artist),
-                _ => None,
-            };
+        let placed: Vec<(Option<Tile>, &Album)> = match by {
+            1 => heads(&albums, |a| Some(Tile::Year(year(a)))),
+            2 => heads(&albums, |a| a.artist.map(Tile::Artist)),
+            3 => by_genre(&albums, &orch),
+            _ => heads(&albums, |_| None),
+        };
+        for (head, a) in placed {
             let new_group = match (head, last) {
                 (Some(Tile::Year(y)), Some(Tile::Year(l))) => y != l,
                 (Some(Tile::Artist(x)), Some(Tile::Artist(l))) => x != l,
+                (Some(Tile::Genre(x)), Some(Tile::Genre(l))) => x != l,
                 (Some(_), _) => true,
                 (None, _) => false,
             };
@@ -208,6 +218,16 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
                         );
                         with_menu(tile, Subject::Artist(id), from).boxed()
                     }
+                    Tile::Genre(None) => group_tile("No genre", None, side, fg),
+                    Tile::Genre(Some(id)) => {
+                        let name = orch.get_genre(&id).map_or("", |g| g.name.as_str());
+                        let open = StageMsg::Open {
+                            kind: IsleKind::Genre(id),
+                            from,
+                        };
+                        let tile = group_tile(name, Some(open), side, fg);
+                        with_menu(tile, Subject::Genre(id), from).boxed()
+                    }
                     Tile::Gap(_) => spacer().style(Style::new().width(Size::px(side))).boxed(),
                 };
                 keyed(*tile, view)
@@ -228,8 +248,39 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
     .boxed()
 }
 
+/// Each album with the tile of the group it is in.
+fn heads<'a>(
+    albums: &[&'a Album],
+    head: impl Fn(&Album) -> Option<Tile>,
+) -> Vec<(Option<Tile>, &'a Album)> {
+    albums.iter().map(|a| (head(a), *a)).collect()
+}
+
+/// The albums under each of their genres, by the genre's name, then those
+/// without one.
+fn by_genre<'a>(albums: &[&'a Album], orch: &Orchestra) -> Vec<(Option<Tile>, &'a Album)> {
+    let mut genres: Vec<&Genre> = albums
+        .iter()
+        .flat_map(|a| &a.genres)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .filter_map(|id| orch.get_genre(id))
+        .collect();
+    genres.sort_by_cached_key(|g| g.name.to_lowercase());
+
+    let mut placed = Vec::with_capacity(albums.len());
+    for genre in genres {
+        let of_it = albums.iter().filter(|a| a.genres.contains(&genre.id));
+        placed.extend(of_it.map(|a| (Some(Tile::Genre(Some(genre.id))), *a)));
+    }
+    let without = albums.iter().filter(|a| a.genres.is_empty());
+    placed.extend(without.map(|a| (Some(Tile::Genre(None)), *a)));
+    placed
+}
+
 /// The tile that opens a group in the albums grid: its name, large, in a
-/// cover-sized square. An artist's opens the artist.
+/// cover-sized square. An artist's or a genre's
+/// opens it.
 fn group_tile(name: &str, open: Option<StageMsg>, side: f32, fg: Color) -> Body {
     let size = if name.chars().count() <= 4 { 30. } else { 17. };
     let opens = open.is_some();
@@ -285,9 +336,50 @@ fn albums_matching<'a>(query: &str, library: &'a Library) -> Vec<&'a Album> {
         .filter(|a| {
             q.is_empty()
                 || hit(&q, &a.name)
+                || hit_genre(&q, &a.genres, orch)
                 || a.artist
                     .and_then(|id| orch.get_artist(&id))
                     .is_some_and(|ar| hit(&q, &ar.name))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_album_is_under_each_of_its_genres() {
+        let mut orch = Orchestra::new();
+        let id = |s: &str| Id::from_bytes(s);
+        for name in ["Rock", "Jazz"] {
+            let genre = Genre {
+                id: id(name),
+                name: name.into(),
+            };
+            orch.collection.genres.insert(genre.id, genre);
+        }
+        let album = |name: &str, genres: &[&str]| {
+            let mut album = Album::new(id(name));
+            album.genres = genres.iter().map(|g| id(g)).collect();
+            album
+        };
+        let (a, b, c) = (
+            album("a", &[]),
+            album("b", &["Rock", "Jazz"]),
+            album("c", &["Rock"]),
+        );
+        let placed: Vec<(Option<Id>, Id)> = by_genre(&[&a, &b, &c], &orch)
+            .into_iter()
+            .map(|(head, album)| match head {
+                Some(Tile::Genre(genre)) => (genre, album.id),
+                _ => unreachable!(),
+            })
+            .collect();
+        let (rock, jazz) = (Some(id("Rock")), Some(id("Jazz")));
+        assert_eq!(
+            placed,
+            [(jazz, b.id), (rock, b.id), (rock, c.id), (None, a.id)]
+        );
+    }
 }

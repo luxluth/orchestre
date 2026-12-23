@@ -6,8 +6,12 @@ mod albums;
 mod artist;
 mod artists;
 mod common;
+mod genre;
+mod genres;
 mod lyrics;
+mod names;
 mod now_playing;
+mod overview;
 mod queue;
 mod tracks;
 mod visualizer;
@@ -19,7 +23,7 @@ use mtk::{
     ui::{BoxedView, Signal},
 };
 
-pub use self::common::{album_songs, artist_songs, minutes, plural};
+pub use self::common::{album_songs, artist_songs, genre_songs, minutes, plural};
 pub use self::now_playing::volume;
 use super::{IsleKind, StageMsg, StageState, layout::IsleId};
 use crate::{
@@ -83,9 +87,11 @@ pub fn body(kind: IsleKind, by: u8, room: Room, state: &StageState, data: &Stage
         IsleKind::Tracks => tracks::body(room, by, &state.query, data),
         IsleKind::Albums => albums::body(room, by, &state.query, data),
         IsleKind::Artists => artists::body(room, by, &state.query, data),
+        IsleKind::Genres => genres::body(room, by, &state.query, data),
         IsleKind::Queue => queue::body(room, data),
         IsleKind::Album(id) => album::body(id, room, data),
         IsleKind::Artist(id) => artist::body(id, room, data),
+        IsleKind::Genre(id) => genre::body(id, room, data),
         IsleKind::Visualizer => visualizer::body(room, data),
     }
 }
@@ -99,9 +105,11 @@ pub fn meta(kind: IsleKind, by: u8, state: &StageState, data: &StageData) -> Str
         IsleKind::Tracks => tracks::meta(q, by, data),
         IsleKind::Albums => albums::meta(q, data),
         IsleKind::Artists => artists::meta(q, data),
+        IsleKind::Genres => genres::meta(q, data),
         IsleKind::Lyrics => lyrics::meta(data),
         IsleKind::Album(id) => album::meta(id, data),
         IsleKind::Artist(id) => artist::meta(id, data),
+        IsleKind::Genre(id) => genre::meta(id, data),
         _ => String::new(),
     }
 }

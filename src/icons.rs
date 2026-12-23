@@ -26,6 +26,7 @@ pub const CALENDAR: &str = include_str!("./assets/icons/calendar.svg");
 pub const A_LARGE_SMALL: &str = include_str!("./assets/icons/a-large-small.svg");
 
 pub const DISC_ALBUM: &str = include_str!("./assets/icons/disc-album.svg");
+pub const TAG: &str = include_str!("./assets/icons/tag.svg");
 pub const MIC_VOCAL: &str = include_str!("./assets/icons/mic-vocal.svg");
 
 pub const ROTATE_CCW_SQUARE: &str = include_str!("./assets/icons/rotate-ccw-square.svg");

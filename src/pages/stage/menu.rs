@@ -1,4 +1,4 @@
-//! The menu of a track, an album or an artist, opened with a right click on it.
+//! The menu of a track, an album, an artist or a genre, opened with a right click on it.
 //! There is one for the whole stage, drawn over it: what is clicked only says
 //! what the menu is for.
 
@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use super::{
     IsleKind, StageMsg, StageState, icon,
-    isles::{StageData, album_songs, artist_songs},
+    isles::{StageData, album_songs, artist_songs, genre_songs},
     label,
     layout::IsleId,
 };
@@ -35,13 +35,26 @@ use crate::{
 const WIDTH: f32 = 200.;
 
 /// What a menu is for.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Subject {
     Track(Id),
     /// A track at its place in the queue.
     Queued(QueueItem, QueueKind),
     Album(Id),
     Artist(Id),
+    Genre(Id),
+}
+
+impl Subject {
+    /// The isle that shows it in detail, if it has one.
+    pub fn isle(self) -> Option<IsleKind> {
+        match self {
+            Subject::Track(_) | Subject::Queued(..) => None,
+            Subject::Album(id) => Some(IsleKind::Album(id)),
+            Subject::Artist(id) => Some(IsleKind::Artist(id)),
+            Subject::Genre(id) => Some(IsleKind::Genre(id)),
+        }
+    }
 }
 
 /// What the menu is for, and where it opens.
@@ -154,6 +167,10 @@ fn items(menu: Menu, state: &StageState, data: &StageData, fg: Color) -> Vec<Ite
         }
         Subject::Artist(id) => {
             let songs = artist_songs(id, &library);
+            play_all(songs.iter().map(|s| s.id).collect(), fg)
+        }
+        Subject::Genre(id) => {
+            let songs = genre_songs(id, &library);
             play_all(songs.iter().map(|s| s.id).collect(), fg)
         }
     }

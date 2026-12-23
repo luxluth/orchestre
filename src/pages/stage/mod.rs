@@ -84,14 +84,17 @@ pub enum IsleKind {
     Albums,
     Tracks,
     Artists,
+    Genres,
     /// One album in detail.
     Album(Id),
     /// One artist in detail.
     Artist(Id),
+    /// One genre in detail.
+    Genre(Id),
 }
 
 impl IsleKind {
-    pub const ALL: [IsleKind; 7] = [
+    pub const ALL: [IsleKind; 8] = [
         IsleKind::NowPlaying,
         IsleKind::Lyrics,
         IsleKind::Queue,
@@ -99,6 +102,7 @@ impl IsleKind {
         IsleKind::Albums,
         IsleKind::Tracks,
         IsleKind::Artists,
+        IsleKind::Genres,
     ];
 
     pub fn name(self) -> &'static str {
@@ -110,8 +114,10 @@ impl IsleKind {
             IsleKind::Albums => "Albums",
             IsleKind::Tracks => "Tracks",
             IsleKind::Artists => "Artists",
+            IsleKind::Genres => "Genres",
             IsleKind::Album(_) => "Album",
             IsleKind::Artist(_) => "Artist",
+            IsleKind::Genre(_) => "Genre",
         }
     }
 
@@ -119,9 +125,9 @@ impl IsleKind {
     /// its title; the first is the default. Other isles have none.
     pub fn orders(self) -> &'static [&'static str] {
         match self {
-            IsleKind::Albums => &["a–z", "year", "artist", "color", "plays"],
+            IsleKind::Albums => &["a–z", "year", "artist", "genre", "color", "plays"],
             IsleKind::Tracks => &["recent", "title", "artist", "length", "plays", "liked"],
-            IsleKind::Artists => &["tracks", "a–z", "plays"],
+            IsleKind::Artists | IsleKind::Genres => &["tracks", "a–z", "plays"],
             _ => &[],
         }
     }
@@ -147,8 +153,10 @@ impl IsleKind {
             IsleKind::Albums => "Every album, as covers",
             IsleKind::Tracks => "Every track, as a table",
             IsleKind::Artists => "Everyone you listen to",
+            IsleKind::Genres => "Every genre in your tags",
             IsleKind::Album(_) => "One album",
             IsleKind::Artist(_) => "One artist",
+            IsleKind::Genre(_) => "One genre",
         }
     }
 }
@@ -369,7 +377,7 @@ pub enum StageMsg {
     /// Grows an isle of this kind over the stage, bringing it back first
     /// if it was closed.
     Summon(IsleKind),
-    /// Shows an album or an artist (`IsleKind::Album` or `Artist`) in its
+    /// Shows an album, an artist or a genre (`IsleKind::Album`...) in its
     /// detail isle, opened beside the isle `from` if there is none yet.
     Open {
         kind: IsleKind,

@@ -1,6 +1,6 @@
 //! Shared building blocks and data helpers used across isle bodies.
 
-use std::{path::PathBuf, time::Duration};
+use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 use mtk::{
     AlignItems, Color, Edges, Ellipsis, JustifyContent, ObjectFit, ScrollbarStyle, Size, Style,
@@ -429,6 +429,54 @@ pub fn artist_songs(artist: Id, library: &Library) -> Vec<&Song> {
         .filter_map(|id| library.orchestra.get_song(id))
         .filter(|s| s.artists.contains(&artist))
         .collect()
+}
+
+/// A genre's tracks, newest in the library first.
+pub fn genre_songs(genre: Id, library: &Library) -> Vec<&Song> {
+    library
+        .songs
+        .iter()
+        .filter_map(|id| library.orchestra.get_song(id))
+        .filter(|s| s.genres.contains(&genre))
+        .collect()
+}
+
+/// The albums with a track of this genre, by name.
+pub(super) fn genre_albums(genre: Id, library: &Library) -> Vec<&Album> {
+    library
+        .albums
+        .iter()
+        .filter_map(|id| library.orchestra.get_album(id))
+        .filter(|a| a.genres.contains(&genre))
+        .collect()
+}
+
+/// Whether the search finds one of these genres.
+pub(super) fn hit_genre(q: &str, genres: &[Id], orch: &Orchestra) -> bool {
+    genres
+        .iter()
+        .filter_map(|id| orch.get_genre(id))
+        .any(|g| hit(q, &g.name))
+}
+
+/// Adds up `worth` over the library's songs, for each of those `of` gives:
+/// their artists, or their genres.
+pub(super) fn tallies(
+    library: &Library,
+    of: impl Fn(&Song) -> &[Id],
+    worth: impl Fn(&Song) -> usize,
+) -> HashMap<Id, usize> {
+    let mut tallies = HashMap::new();
+    for song in library
+        .songs
+        .iter()
+        .filter_map(|id| library.orchestra.get_song(id))
+    {
+        for id in of(song) {
+            *tallies.entry(*id).or_default() += worth(song);
+        }
+    }
+    tallies
 }
 
 /// Whether `hay` holds the search, ignoring case. An empty search matches.
