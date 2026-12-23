@@ -138,7 +138,10 @@ fn the_cover_is_replaced_and_the_other_pictures_stay() {
             let mut data = png.to_vec();
             data.extend([back as u8]);
             let edit = Edit {
-                cover: Some(Arc::new(picture(PictureType::CoverFront, &data))),
+                cover: Some(CoverEdit::Put(Arc::new(picture(
+                    PictureType::CoverFront,
+                    &data,
+                )))),
                 ..Default::default()
             };
             write(&song, &edit).unwrap();
@@ -148,6 +151,37 @@ fn the_cover_is_replaced_and_the_other_pictures_stay() {
             assert_eq!(after.pictures().len(), before.pictures().len());
             assert_eq!(others(&after, &[]), others(&before, &[]));
         }
+    }
+}
+
+#[test]
+fn no_picture_takes_the_place_of_a_removed_cover() {
+    let folder = Folder::new();
+    let png = crate::orchestra::IMAGE_FRAME_39;
+    let picture = |kind| {
+        let picture = Picture::unchecked(png.to_vec());
+        picture.pic_type(kind).mime_type(MimeType::Png).build()
+    };
+    for song in folder.songs() {
+        let mut tag = tag_of(&song);
+        tag.push_picture(picture(PictureType::CoverBack));
+        tag.push_picture(picture(PictureType::Artist));
+        tag.save_to_path(&song, WriteOptions::default()).unwrap();
+        let (before, sound_before) = (tag_of(&song), sound(&song));
+        assert!(read(&song).unwrap().has_cover);
+
+        let edit = Edit {
+            cover: Some(CoverEdit::Remove),
+            ..Default::default()
+        };
+        write(&song, &edit).unwrap();
+        let after = tag_of(&song);
+        assert!(!read(&song).unwrap().has_cover, "{}", song.display());
+        // An M4A does not say what a picture is of.
+        let left = usize::from(song.extension().unwrap() != "m4a");
+        assert_eq!(after.pictures().len(), left, "{}", song.display());
+        assert_eq!(others(&after, &[]), others(&before, &[]));
+        assert_eq!(sound(&song), sound_before);
     }
 }
 
@@ -168,7 +202,7 @@ fn a_file_without_a_cover_gets_one() {
         tag.save_to_path(&song, WriteOptions::default()).unwrap();
         assert!(tag_of(&song).pictures().is_empty());
         let edit = Edit {
-            cover: Some(Arc::new(cover.clone())),
+            cover: Some(CoverEdit::Put(Arc::new(cover.clone()))),
             ..Default::default()
         };
         write(&song, &edit).unwrap();

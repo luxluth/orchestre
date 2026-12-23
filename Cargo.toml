@@ -107,6 +107,7 @@ mtk-rs = { git = "https://github.com/luxluth/mtk.git", branch = "master" }
 rodio = { version = "0.23.0", features = ["symphonia-all"] }
 # rust-i18n = "4.2"
 rfd = "0.18.0"
+trash = { version = "5.4", default-features = false, features = ["freedesktop", "coinit_apartmentthreaded"] }
 kmeans_colors = "0.7.1"
 palette = "0.7.7"
 image = "0.25.10"

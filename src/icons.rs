@@ -20,6 +20,7 @@ pub const LIST_END: &str = include_str!("./assets/icons/list-end.svg");
 pub const LIST_X: &str = include_str!("./assets/icons/list-x.svg");
 pub const PENCIL: &str = include_str!("./assets/icons/pencil.svg");
 pub const TRASH: &str = include_str!("./assets/icons/trash-2.svg");
+pub const BRUSH_CLEANING: &str = include_str!("./assets/icons/brush-cleaning.svg");
 
 pub const DECIMALS_ARROW_RIGHT: &str = include_str!("./assets/icons/decimals-arrow-right.svg");
 

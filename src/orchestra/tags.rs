@@ -44,8 +44,32 @@ pub struct Edit {
     pub year: Option<u16>,
     pub track: Option<u32>,
     pub disc: Option<u32>,
-    pub cover: Option<Arc<Picture>>,
+    pub cover: Option<CoverEdit>,
     pub lyrics: Option<NewLyrics>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CoverEdit {
+    /// This one, in place of the one the library shows.
+    Put(Arc<Picture>),
+    /// None: every picture the library would show goes.
+    Remove,
+}
+
+impl CoverEdit {
+    fn apply(&self, pictures: &mut Vec<Picture>) {
+        match self {
+            CoverEdit::Put(cover) => match cover_among(pictures) {
+                Some(at) => pictures[at] = Picture::clone(cover),
+                None => pictures.push(Picture::clone(cover)),
+            },
+            CoverEdit::Remove => {
+                while let Some(at) = cover_among(pictures) {
+                    pictures.remove(at);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -67,6 +91,7 @@ pub struct Tags {
     pub track: u32,
     pub disc: u32,
     pub lyrics: String,
+    pub has_cover: bool,
 }
 
 /// The tags of the file at `path`, for all but its artists: only the library
@@ -87,6 +112,7 @@ pub fn read(path: &Path) -> Result<Tags, Box<dyn Error + Send + Sync>> {
         track: tag.track().unwrap_or(0),
         disc: tag.disk().unwrap_or(0),
         lyrics: lyrics_in(&tag).unwrap_or_default().to_string(),
+        has_cover: cover_among(tag.pictures()).is_some(),
     })
 }
 
@@ -210,7 +236,7 @@ fn check(
         // An M4A does not say what each is of: only the pictures count.
         Some(cover) => {
             let mut asked = old.pictures().to_vec();
-            put_cover(&mut asked, cover);
+            cover.apply(&mut asked);
             let asked = asked.iter().map(Picture::data);
             tag.pictures().iter().map(Picture::data).eq(asked)
         }
@@ -233,21 +259,13 @@ fn check(
     }
 }
 
-/// Puts `cover` in place of the one the library shows.
-fn put_cover(pictures: &mut Vec<Picture>, cover: &Picture) {
-    match cover_among(pictures) {
-        Some(at) => pictures[at] = cover.clone(),
-        None => pictures.push(cover.clone()),
-    }
-}
-
 /// A tag whose fields can hold several values.
 trait Fields: Accessor {
     /// Puts these values, but for the empty ones, in place of all those of
     /// `key`.
     fn set_all(&mut self, key: ItemKey, values: &[String]);
 
-    fn set_cover(&mut self, cover: &Picture);
+    fn edit_cover(&mut self, cover: &CoverEdit);
 
     /// Takes them out if `text` is empty.
     fn set_lyrics(&mut self, text: &str);
@@ -261,9 +279,15 @@ impl Fields for Tag {
         }
     }
 
-    fn set_cover(&mut self, cover: &Picture) {
-        let at = cover_among(self.pictures()).unwrap_or(usize::MAX);
-        self.set_picture(at, cover.clone());
+    fn edit_cover(&mut self, cover: &CoverEdit) {
+        let mut pictures = self.pictures().to_vec();
+        cover.apply(&mut pictures);
+        while !self.pictures().is_empty() {
+            self.remove_picture(0);
+        }
+        for picture in pictures {
+            self.push_picture(picture);
+        }
     }
 
     fn set_lyrics(&mut self, text: &str) {
@@ -310,7 +334,7 @@ impl Fields for Id3v2Tag {
         }
     }
 
-    fn set_cover(&mut self, cover: &Picture) {
+    fn edit_cover(&mut self, cover: &CoverEdit) {
         let id = FrameId::Valid("APIC".into());
         let mut pictures: Vec<Picture> = self
             .remove(&id)
@@ -319,7 +343,7 @@ impl Fields for Id3v2Tag {
                 _ => None,
             })
             .collect();
-        put_cover(&mut pictures, cover);
+        cover.apply(&mut pictures);
         for picture in pictures {
             self.insert_picture(picture);
         }
@@ -391,7 +415,7 @@ impl Edit {
             None => {}
         }
         if let Some(cover) = &self.cover {
-            tag.set_cover(cover);
+            tag.edit_cover(cover);
         }
         if let Some(lyrics) = &self.lyrics {
             tag.set_lyrics(&lyrics.text);

@@ -38,7 +38,7 @@ use super::{
 use crate::{
     orchestra::{
         Orchestra,
-        tags::{self, Edit, Tags},
+        tags::{self, CoverEdit, Edit, Tags},
         track::Song,
     },
     pages::Theme,
@@ -173,6 +173,7 @@ pub struct Request {
     files: Vec<(PathBuf, Vec<String>)>,
     names: Names,
     cover: PathBuf,
+    no_cover: PathBuf,
     /// These are all the tracks of the album: its cover can change with them.
     whole_album: bool,
 }
@@ -198,6 +199,7 @@ impl Request {
                     files: vec![file(song)],
                     names: Names::of(orchestra),
                     cover: art(album),
+                    no_cover: art(None),
                     whole_album: album.is_some_and(|a| a.songs.len() == 1),
                 })
             }
@@ -210,6 +212,7 @@ impl Request {
                     files: songs.into_iter().map(file).collect(),
                     names: Names::of(orchestra),
                     cover: art(Some(album)),
+                    no_cover: art(None),
                     whole_album: true,
                 })
             }
@@ -238,9 +241,26 @@ impl Request {
         let mut editor = Editor::new(self.title, self.lines, files, &read, failed);
         editor.names = Arc::new(self.names);
         editor.cover = self.cover;
+        editor.no_cover = self.no_cover;
         editor.whole_album = self.whole_album;
         editor.lyrics = lyrics;
         editor
+    }
+}
+
+/// What becomes of the cover.
+#[derive(Clone, Debug)]
+enum CoverChange {
+    New(NewCover),
+    Remove,
+}
+
+impl CoverChange {
+    fn edit(&self) -> CoverEdit {
+        match self {
+            CoverChange::New(cover) => CoverEdit::Put(cover.picture.clone()),
+            CoverChange::Remove => CoverEdit::Remove,
+        }
     }
 }
 
@@ -253,7 +273,10 @@ pub struct Editor {
     lines: Lines,
     /// The cover it has, and the one to give it.
     cover: PathBuf,
-    new_cover: Option<NewCover>,
+    new_cover: Option<CoverChange>,
+    /// What stands for the cover of an album without one.
+    no_cover: PathBuf,
+    has_cover: bool,
     cover_error: Option<String>,
     picking: bool,
     whole_album: bool,
@@ -294,6 +317,8 @@ impl Editor {
             lines,
             cover: PathBuf::new(),
             new_cover: None,
+            no_cover: PathBuf::new(),
+            has_cover: read.iter().any(|tags| tags.has_cover),
             cover_error: None,
             picking: false,
             whole_album: false,
@@ -341,11 +366,18 @@ impl Editor {
         }
         match cover {
             Some(Ok(cover)) => {
-                self.new_cover = Some(cover);
+                self.new_cover = Some(CoverChange::New(cover));
                 self.cover_error = None;
             }
             Some(Err(why)) => self.cover_error = Some(why),
             None => {}
+        }
+    }
+
+    pub fn remove_cover(&mut self) {
+        if self.whole_album && self.has_cover && !self.saving {
+            self.new_cover = Some(CoverChange::Remove);
+            self.cover_error = None;
         }
     }
 
@@ -402,7 +434,7 @@ impl Editor {
     /// right.
     fn edit(&self) -> Option<Edit> {
         let mut edit = Edit {
-            cover: self.new_cover.as_ref().map(|c| c.picture.clone()),
+            cover: self.new_cover.as_ref().map(CoverChange::edit),
             lyrics: self.lyrics.as_ref().and_then(LyricsForm::edit),
             ..Default::default()
         };
@@ -556,18 +588,26 @@ fn header(editor: &Editor, theme: Theme) -> impl View<StageState, Message = Stag
         .corner_radius(10.)
         .bg_color(fg.with_alpha(10));
     let art = match &editor.new_cover {
-        Some(new) => Either::Left(image(new.preview.clone()).fit(ObjectFit::Cover).style(art)),
-        None => Either::Right(
-            async_image(editor.cover.clone())
-                .fit(ObjectFit::Cover)
-                .style(art),
-        ),
+        Some(CoverChange::New(new)) => {
+            Either::Left(image(new.preview.clone()).fit(ObjectFit::Cover).style(art))
+        }
+        other => {
+            let file = match other {
+                Some(_) => &editor.no_cover,
+                None => &editor.cover,
+            };
+            Either::Right(async_image(file.clone()).fit(ObjectFit::Cover).style(art))
+        }
     };
     let pick = editor.whole_album.then(|| {
-        let undo = editor.new_cover.is_some().then(|| {
-            let msg = StageMsg::KeepCover;
-            button("Undo", can_pick, false, fg, theme.bg(), msg)
-        });
+        let other = if editor.new_cover.is_some() {
+            Some(("Undo", StageMsg::KeepCover))
+        } else {
+            editor
+                .has_cover
+                .then_some(("Remove", StageMsg::RemoveCover))
+        };
+        let other = other.map(|(word, msg)| button(word, can_pick, false, fg, theme.bg(), msg));
         let pick = button(
             "Change cover…",
             can_pick && !editor.picking,
@@ -576,7 +616,7 @@ fn header(editor: &Editor, theme: Theme) -> impl View<StageState, Message = Stag
             theme.bg(),
             StageMsg::PickCover,
         );
-        row((pick, undo)).style(Style::new().gap(6.).padding(Edges::all(0.).top(8.)))
+        row((pick, other)).style(Style::new().gap(6.).padding(Edges::all(0.).top(8.)))
     });
     let error = editor
         .cover_error
@@ -829,6 +869,26 @@ mod tests {
         assert!(editor.edit().is_none());
         editor.picked(id, Some(Ok(cover)));
         assert!(editor.edit().unwrap().cover.is_some());
+        editor.keep_cover();
+        assert!(editor.edit().is_none());
+    }
+
+    #[test]
+    fn only_a_cover_that_is_there_can_be_removed() {
+        let mut editor = album(&[tags(&[], 0), tags(&[], 0)]);
+        editor.whole_album = true;
+        editor.remove_cover();
+        assert!(editor.edit().is_none());
+
+        // One track with a picture is enough: the album shows it.
+        let with_cover = Tags {
+            has_cover: true,
+            ..tags(&[], 0)
+        };
+        let mut editor = album(&[tags(&[], 0), with_cover]);
+        editor.whole_album = true;
+        editor.remove_cover();
+        assert_eq!(editor.edit().unwrap().cover, Some(CoverEdit::Remove));
         editor.keep_cover();
         assert!(editor.edit().is_none());
     }

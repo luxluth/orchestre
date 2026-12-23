@@ -131,6 +131,8 @@ fn items(menu: Menu, state: &StageState, data: &StageData, fg: Color) -> Vec<Ite
                 fg,
             ));
             items.push(edit_tags(Subject::Track(id), fg));
+            items.push(separator(fg));
+            items.push(trash(id, fg));
             items
         }
         Subject::Queued(queued, kind) => {
@@ -151,7 +153,9 @@ fn items(menu: Menu, state: &StageState, data: &StageData, fg: Color) -> Vec<Ite
             items.push(edit_tags(Subject::Track(song.id), fg));
             items.push(separator(fg));
             let clear = StageMsg::Player(PlayerUiMsg::ClearUpNext);
-            items.push(item(icons::TRASH, "Clear queue", fg, clear));
+            items.push(item(icons::BRUSH_CLEANING, "Clear queue", fg, clear));
+            items.push(separator(fg));
+            items.push(trash(song.id, fg));
             items
         }
         Subject::Album(id) => {
@@ -231,6 +235,10 @@ fn like(song: Id, data: &StageData, fg: Color) -> Item {
 
 fn edit_tags(of: Subject, fg: Color) -> Item {
     item(icons::PENCIL, "Edit tags…", fg, StageMsg::EditTags(of))
+}
+
+fn trash(song: Id, fg: Color) -> Item {
+    item(icons::TRASH, "Move to trash", fg, StageMsg::Trash(song))
 }
 
 /// An album and artists to go to, but for the one the click was already in.

@@ -203,6 +203,7 @@ pub struct StageState {
     /// The tag editor, or the last one there was.
     pub editor: Option<Editor>,
     editor_open: bool,
+    pub notice: Notice,
     /// What the search field holds: every lens shows only what matches it.
     pub query: String,
     /// How tall each lyric line of this song is drawn, to scroll the one
@@ -266,6 +267,7 @@ impl StageState {
             menu_open: false,
             editor: None,
             editor_open: false,
+            notice: Notice::default(),
             query: String::new(),
             animate: true,
             os_header_layout: HeaderLayout::default(),
@@ -380,7 +382,13 @@ pub enum StageMsg {
     /// The one picked for the form with this id, if any.
     CoverPicked(uuid::Uuid, Option<Result<NewCover, String>>),
     /// Goes back to the cover it has.
+    RemoveCover,
     KeepCover,
+    /// Moves the file of a track to the system's trash.
+    Trash(Id),
+    /// Says this at the bottom of the stage, until [`StageMsg::HideNotice`].
+    Notice(String),
+    HideNotice(u32),
     /// Writes what was changed.
     SaveTags,
     /// It is done, but for these files.
@@ -776,6 +784,7 @@ impl StageState {
             | StageMsg::Settings(_)
             | StageMsg::Pick(_)
             | StageMsg::EditTags(_)
+            | StageMsg::Trash(_)
             | StageMsg::PickCover
             | StageMsg::SaveTags
             | StageMsg::ToggleLike(_) => {}
@@ -806,6 +815,20 @@ impl StageState {
             StageMsg::EditLyrics(msg) => {
                 if let Some(editor) = &mut self.editor {
                     editor.edit_lyrics(msg);
+                }
+            }
+            StageMsg::Notice(text) => {
+                self.notice = Notice {
+                    text,
+                    nth: self.notice.nth + 1,
+                    open: true,
+                };
+            }
+            // A later one has its own time.
+            StageMsg::HideNotice(nth) => self.notice.open &= self.notice.nth != nth,
+            StageMsg::RemoveCover => {
+                if let Some(editor) = &mut self.editor {
+                    editor.remove_cover();
                 }
             }
             StageMsg::KeepCover => {
@@ -1529,6 +1552,36 @@ fn top_bar(
     )
 }
 
+/// What went wrong with something asked from a menu, which has closed since.
+#[derive(Clone, Debug, Default)]
+pub struct Notice {
+    text: String,
+    /// Tells it from the ones before.
+    pub nth: u32,
+    open: bool,
+}
+
+fn notice_view(notice: &str, theme: Theme) -> impl View<StageState, Message = StageMsg> + use<> {
+    let words = text(notice).style(
+        Style::new()
+            .max_width(560.)
+            .padding(Edges::symmetric(16., 10.))
+            .bg_color(theme.bg())
+            .border(1., theme.border())
+            .corner_radius(12.)
+            .set_text_style(label(12., FontWeight::MEDIUM, theme.fg()).wrap(true)),
+    );
+    row((words,)).style(
+        Style::new()
+            .position(PositionStrategy::absolute().bottom(24.).left(0.))
+            .width(Size::percent(1.))
+            .justify_content(mtk::JustifyContent::Center)
+            // Over the isles.
+            .z_index(30)
+            .pointer_events(PointerEvents::None),
+    )
+}
+
 pub fn render(
     state: &StageState,
     data: &StageData,
@@ -1631,12 +1684,18 @@ pub fn render(
     .exit(Motion::fade_out())
     .duration_ms(160.);
 
+    let notice = presence(state.notice.open, notice_view(&state.notice.text, theme))
+        .enter(Motion::fade_in())
+        .exit(Motion::fade_out())
+        .duration_ms(160.);
+
     let stage = container((
         // First, to take the click that closes it before what is under it.
         menu::view(state, data, theme),
         column((top_bar(state, data, theme), stage)).style(fill()),
         menu,
         settings,
+        notice,
     ))
     .style(
         Style::new()

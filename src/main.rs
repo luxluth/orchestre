@@ -278,6 +278,9 @@ fn after(wait: Duration, msg: AppMsg) -> Command<AppMsg> {
     Command::perform_async(async move { std::thread::sleep(wait) }, move |()| msg)
 }
 
+/// How long a notice stays.
+const NOTICE_FOR: Duration = Duration::from_secs(8);
+
 /// How long lyrics moved by hand stay where they were left.
 const READ_FOR: Duration = Duration::from_secs(3);
 
@@ -328,6 +331,19 @@ fn handle(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
                 async move { request.read() },
                 |editor| AppMsg::Stage(StageMsg::OpenEditor(Box::new(editor))),
             ));
+        }
+        AppMsg::Stage(StageMsg::Trash(song)) => {
+            let library = state.library.get();
+            let song = library.orchestra.get_song(&song)?;
+            let _ = state.mu_sx.send(MuCommand::Trash(song.file_path.clone()));
+            return None;
+        }
+        AppMsg::Orchestra(OrchestraMsg::NotTrashed(file, why)) => {
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            let text = format!("“{name}” could not be moved to the trash: {why}");
+            state.stage.update(StageMsg::Notice(text));
+            let hide = StageMsg::HideNotice(state.stage.notice.nth);
+            return Some(after(NOTICE_FOR, AppMsg::Stage(hide)));
         }
         AppMsg::Stage(StageMsg::PickCover) => {
             let id = state.stage.editor.as_mut()?.pick()?;
@@ -541,6 +557,8 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 dirs.push(folder);
                 set_music_dirs(state, dirs);
             }
+            // It is told of by `handle`, which can time it.
+            OrchestraMsg::NotTrashed(..) => {}
             OrchestraMsg::TagsWritten(failed) => {
                 state.stage.update(StageMsg::TagsSaved(failed));
             }

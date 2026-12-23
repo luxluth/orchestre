@@ -23,6 +23,9 @@ pub enum MuCommand {
     /// Changes the tags of these files, then re-indexes; answers with
     /// [`OrchestraMsg::TagsWritten`].
     EditTags(Vec<PathBuf>, Edit),
+    /// Moves this file to the system's trash, then re-indexes; answers with
+    /// [`OrchestraMsg::NotTrashed`] if it cannot.
+    Trash(PathBuf),
     /// Opens the system folder picker; answers with
     /// [`OrchestraMsg::FolderPicked`] unless cancelled.
     PickFolder,
@@ -41,6 +44,8 @@ pub enum OrchestraMsg {
     /// Tags were changed, and the library is up to date. Holds the files that
     /// could not be, and why.
     TagsWritten(Vec<(PathBuf, String)>),
+    /// This file could not be moved to the trash, and why.
+    NotTrashed(PathBuf, String),
 }
 
 pub struct Mu {
@@ -159,6 +164,15 @@ impl Mu {
                             }
                             send(OrchestraMsg::TagsWritten(failed));
                         }
+                        MuCommand::Trash(path) => match trash::delete(&path) {
+                            Ok(()) => reindex(&mut orchestra, &config),
+                            // It was already gone: the library is behind.
+                            Err(_) if !path.exists() => reindex(&mut orchestra, &config),
+                            Err(e) => {
+                                log::error!("cannot trash {}: {e}", path.display());
+                                send(OrchestraMsg::NotTrashed(path, why_not_trashed(e)));
+                            }
+                        },
                         MuCommand::PickFolder => {
                             let h = handle.clone();
                             std::thread::spawn(move || {
@@ -171,5 +185,16 @@ impl Mu {
                 }
             })
             .unwrap();
+    }
+}
+
+/// What to tell of `error`, which says it for a developer.
+fn why_not_trashed(error: trash::Error) -> String {
+    match error {
+        trash::Error::Unknown { description } | trash::Error::Os { description, .. } => description,
+        #[cfg(target_os = "linux")]
+        trash::Error::FileSystem { source, .. } => source.to_string(),
+        trash::Error::CouldNotAccess { .. } => "it cannot be accessed".into(),
+        other => other.to_string(),
     }
 }
