@@ -25,7 +25,10 @@ use crate::{
         listening::Listening,
         track::{Id, Song},
     },
-    pages::{TimeFormat, stage::StageMsg},
+    pages::{
+        TimeFormat,
+        stage::{StageMsg, layout::IsleId, menu::with_menu},
+    },
 };
 
 pub(super) fn meta(id: Id, data: &StageData) -> String {
@@ -143,19 +146,24 @@ pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
             let (path, tint) = album_art(album, orch, fg);
             keyed(
                 song.id,
-                track_row(
-                    small_cover(path, tint, 28.).boxed(),
-                    &song.title,
-                    album.map(|a| a.name.as_str()),
+                with_menu(
+                    track_row(
+                        small_cover(path, tint, 28.).boxed(),
+                        &song.title,
+                        album.map(|a| a.name.as_str()),
+                        None,
+                        &song.duration.format_into_2_digit_seconds_multiple_part(),
+                        playing == Some(song.id),
+                        fg,
+                        StageMsg::PlaySongs {
+                            songs: ids.clone(),
+                            start: i,
+                            shuffle: false,
+                        },
+                    ),
+                    song.id,
                     None,
-                    &song.duration.format_into_2_digit_seconds_multiple_part(),
-                    playing == Some(song.id),
-                    fg,
-                    StageMsg::PlaySongs {
-                        songs: ids.clone(),
-                        start: i,
-                        shuffle: false,
-                    },
+                    from,
                 ),
             )
         }));
@@ -170,7 +178,7 @@ pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
                     ))
                     .style(Style::new().width(Size::Fill).gap(8.))
                 }),
-                most_played(&songs, fg, orch, &listening, playing),
+                most_played(&songs, fg, orch, &listening, playing, from),
                 column((
                     heading("Tracks", fg),
                     column(tracks).style(Style::new().width(Size::Fill).gap(1.)),
@@ -199,6 +207,7 @@ fn most_played(
     orch: &Orchestra,
     listening: &Listening,
     playing: Option<Id>,
+    from: IsleId,
 ) -> Option<Body> {
     let mut top: Vec<(&Song, u32)> = songs
         .iter()
@@ -216,19 +225,24 @@ fn most_played(
         let (path, tint) = album_art(album, orch, fg);
         keyed(
             song.id,
-            track_row(
-                small_cover(path, tint, 28.).boxed(),
-                &song.title,
-                album.map(|a| a.name.as_str()),
-                Some(plays_text(*n, 64., fg)),
-                &song.duration.format_into_2_digit_seconds_multiple_part(),
-                playing == Some(song.id),
-                fg,
-                StageMsg::PlaySongs {
-                    songs: ids.clone(),
-                    start: i,
-                    shuffle: false,
-                },
+            with_menu(
+                track_row(
+                    small_cover(path, tint, 28.).boxed(),
+                    &song.title,
+                    album.map(|a| a.name.as_str()),
+                    Some(plays_text(*n, 64., fg)),
+                    &song.duration.format_into_2_digit_seconds_multiple_part(),
+                    playing == Some(song.id),
+                    fg,
+                    StageMsg::PlaySongs {
+                        songs: ids.clone(),
+                        start: i,
+                        shuffle: false,
+                    },
+                ),
+                song.id,
+                None,
+                from,
             ),
         )
     }));

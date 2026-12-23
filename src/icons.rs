@@ -7,12 +7,18 @@ pub const PAUSE: &str = include_str!("./assets/icons/pause.svg");
 pub const SKIP_BACK: &str = include_str!("./assets/icons/skip-back.svg");
 pub const SKIP_FORWARD: &str = include_str!("./assets/icons/skip-forward.svg");
 pub const HEART: &str = include_str!("./assets/icons/heart.svg");
+pub const HEART_OFF: &str = include_str!("./assets/icons/heart-off.svg");
 pub const VOLUME_0: &str = include_str!("./assets/icons/volume-0.svg");
 pub const VOLUME_1: &str = include_str!("./assets/icons/volume-1.svg");
 pub const VOLUME_2: &str = include_str!("./assets/icons/volume-2.svg");
 
 pub const LIST_SORT_DESCENDING: &str = include_str!("./assets/icons/list-sort-descending.svg");
 pub const LIST_SORT_ASCENDING: &str = include_str!("./assets/icons/list-sort-ascending.svg");
+
+pub const LIST_START: &str = include_str!("./assets/icons/list-start.svg");
+pub const LIST_END: &str = include_str!("./assets/icons/list-end.svg");
+pub const LIST_X: &str = include_str!("./assets/icons/list-x.svg");
+pub const TRASH: &str = include_str!("./assets/icons/trash-2.svg");
 
 pub const DECIMALS_ARROW_RIGHT: &str = include_str!("./assets/icons/decimals-arrow-right.svg");
 

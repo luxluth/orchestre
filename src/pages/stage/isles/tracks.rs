@@ -24,7 +24,7 @@ use crate::{
     orchestra::track::{Id, Song},
     pages::{
         TimeFormat,
-        stage::{IsleKind, StageMsg, StageState},
+        stage::{IsleKind, StageMsg, StageState, menu::with_menu},
     },
 };
 
@@ -112,7 +112,8 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
         let liked: Arc<Vec<bool>> = Arc::new(list.iter().map(|s| listening.liked(&s.id)).collect());
 
         virtual_list_count(songs.len(), TRACK_ROW, move |i| {
-            let song = orchestra.get_song(&songs[i]);
+            let id = songs[i];
+            let song = orchestra.get_song(&id);
             let title = song.map_or(String::new(), |s| s.title.clone());
             let album = song
                 .and_then(|s| s.album)
@@ -128,7 +129,7 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
             let songs = songs.clone();
             let heart = liked[i].then(|| glyph(icons::HEART, dim(150), 11., true));
 
-            row((
+            let track = row((
                 cell(
                     &title,
                     Size::Fill,
@@ -196,7 +197,8 @@ pub(super) fn body(room: Room, by: u8, query: &str, data: &StageData) -> Body {
                     start: i,
                     shuffle: false,
                 })
-            })
+            });
+            with_menu(track, id, None, from)
         })
         .buffer(6)
         .scrollbar(scrollbar(fg))

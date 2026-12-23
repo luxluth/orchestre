@@ -1,7 +1,10 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
-use std::{collections::HashMap, sync::mpsc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::mpsc,
+};
 
 use mtk::windowing::WindowHandle;
 use rand::seq::SliceRandom;
@@ -142,7 +145,22 @@ pub enum GlobalPlayerCmd {
     SetOrchestra(Arc<Orchestra>),
     Enqueue(Id),
     EnqueueMany(Vec<Id>),
+    /// Plays these after the current track, and after those already asked for
+    /// so.
+    EnqueueNext(Vec<Id>),
+    /// Puts a track of the queue before all the others.
+    MoveToNext {
+        queue_id: Uuid,
+        kind: QueueKind,
+    },
+    /// Takes a track out of the queue.
+    Dequeue {
+        queue_id: Uuid,
+        kind: QueueKind,
+    },
     ClearQueue,
+    /// Takes out what is still to play, and nothing else.
+    ClearUpNext,
     Play,
     Pause,
     TogglePlayPause,
@@ -279,6 +297,16 @@ impl MusicPlayer {
                     self.enqueue(song_id);
                 }
             }
+            GlobalPlayerCmd::EnqueueNext(ids) => {
+                for song_id in ids {
+                    self.enqueue_next(song_id);
+                }
+            }
+            GlobalPlayerCmd::MoveToNext { queue_id, kind } => self.move_to_next(queue_id, kind),
+            GlobalPlayerCmd::Dequeue { queue_id, kind } => {
+                self.dequeue(queue_id, kind);
+            }
+            GlobalPlayerCmd::ClearUpNext => self.clear_up_next(),
             GlobalPlayerCmd::Play => {
                 if self.is_paused() {
                     self.resume();
@@ -302,6 +330,8 @@ impl MusicPlayer {
                     self.resume();
                 } else if self.is_playing() {
                     self.pause();
+                } else if !self.override_queue.is_empty() {
+                    self.skip_to_next();
                 } else if self.cursor < self.order.len() {
                     self.handle_cmd(GlobalPlayerCmd::Play);
                 }
@@ -507,12 +537,24 @@ impl MusicPlayer {
         };
         let known = |item: &QueueItem| orch.collection.songs.contains_key(&item.song_id);
 
+        self.retain_playback(known);
+        self.override_queue.retain(known);
+        self.history.retain(known);
+
+        self.playing_song
+            .as_ref()
+            .is_some_and(|ps| !orch.collection.songs.contains_key(&ps.song_id))
+    }
+
+    /// Leaves out of the normal queue, and of its play order, the tracks `keep`
+    /// refuses.
+    fn retain_playback(&mut self, keep: impl Fn(&QueueItem) -> bool) {
         let mut kept = 0;
         let moved: Vec<Option<usize>> = self
             .playback_queue
             .iter()
             .map(|item| {
-                known(item).then(|| {
+                keep(item).then(|| {
                     kept += 1;
                     kept - 1
                 })
@@ -521,13 +563,7 @@ impl MusicPlayer {
         let order = std::mem::take(&mut self.order);
         let kept_cursor = self.set_order(order.into_iter(), self.cursor, &moved);
         self.cursor_played &= kept_cursor;
-        self.playback_queue.retain(known);
-        self.override_queue.retain(known);
-        self.history.retain(known);
-
-        self.playing_song
-            .as_ref()
-            .is_some_and(|ps| !orch.collection.songs.contains_key(&ps.song_id))
+        self.playback_queue.retain(keep);
     }
 
     /// Sets the play order to `order`, whose queue positions became those in
@@ -564,29 +600,40 @@ impl MusicPlayer {
         self.order.push(idx);
     }
 
-    /// Inserts a track directly after the currently playing item
+    /// Plays a track after the current one, and after those already asked for
+    /// so: they play in the order they were asked for.
     pub fn enqueue_next(&mut self, song_id: Id) {
         self.override_queue.push(QueueItem::new(song_id));
     }
 
-    /// Removes a track at a specific index from the specified queue
-    pub fn remove(&mut self, index: usize, qkind: QueueKind) -> Option<QueueItem> {
-        match qkind {
-            QueueKind::Normal => {
-                if index < self.playback_queue.len() {
-                    Some(self.playback_queue.remove(index))
-                } else {
-                    None
-                }
-            }
-            QueueKind::Override => {
-                if index < self.playback_queue.len() {
-                    Some(self.playback_queue.remove(index))
-                } else {
-                    None
-                }
-            }
+    /// Puts a track of the queue before all the others.
+    pub fn move_to_next(&mut self, queue_id: Uuid, kind: QueueKind) {
+        if let Some(item) = self.dequeue(queue_id, kind) {
+            self.override_queue.insert(0, item);
         }
+    }
+
+    /// Takes a track out of the queue. It is found by its own id: its place
+    /// may have changed since it was picked.
+    pub fn dequeue(&mut self, queue_id: Uuid, kind: QueueKind) -> Option<QueueItem> {
+        let queue = match kind {
+            QueueKind::Normal => &self.playback_queue,
+            QueueKind::Override => &self.override_queue,
+        };
+        let item = *queue.iter().find(|i| i.queue_id == queue_id)?;
+        let others = |i: &QueueItem| i.queue_id != queue_id;
+        match kind {
+            QueueKind::Normal => self.retain_playback(others),
+            QueueKind::Override => self.override_queue.retain(others),
+        }
+        Some(item)
+    }
+
+    /// Takes out what is still to play. What was played stays, to go back to.
+    pub fn clear_up_next(&mut self) {
+        self.override_queue.clear();
+        let coming: HashSet<Uuid> = self.queue(QueueKind::Normal).map(|i| i.queue_id).collect();
+        self.retain_playback(|i| !coming.contains(&i.queue_id));
     }
 
     pub fn set_shuffle(&mut self, enabled: bool, collection: &MusicCollection) {
@@ -1222,6 +1269,78 @@ mod tests {
         assert_eq!(p.playback_queue[p.order[p.cursor]].song_id, ids[2]);
         assert_eq!(p.history.len(), 1, "only \"a\" is left of it");
         assert_eq!(p.playing_song.as_ref().unwrap().song_id, ids[2]);
+    }
+
+    /// The queue id and kind of what comes at this place.
+    fn coming_at(player: &MusicPlayer, i: usize) -> (Uuid, QueueKind) {
+        let (item, kind) = player.snapshot().up_next[i];
+        (item.queue_id, kind)
+    }
+
+    #[test]
+    fn a_track_taken_out_of_the_queue_leaves_the_others_in_order() {
+        let (mut p, ids) = player_with(&["a", "b", "c", "d", "e"]);
+        p.order = vec![4, 0, 2, 1, 3]; // shuffled: e, a, c, b, d
+        start(&mut p);
+        go(&mut p, false); // on "a"
+        let (c, kind) = coming_at(&p, 0);
+        assert_eq!(p.dequeue(c, kind).map(|i| i.song_id), Some(ids[2]));
+        assert_eq!(coming(&p), [ids[1], ids[3]]);
+        assert!(p.dequeue(c, kind).is_none(), "already out");
+        assert_eq!(go(&mut p, false), Some(ids[1]));
+        assert_eq!(go(&mut p, false), Some(ids[3]));
+        assert_eq!(go(&mut p, false), None);
+    }
+
+    #[test]
+    fn a_track_to_play_next_is_taken_out_of_its_own_queue() {
+        let (mut p, ids) = player_with(&["a", "b", "c"]);
+        start(&mut p);
+        p.enqueue_next(ids[2]);
+        p.enqueue_next(ids[1]);
+        assert_eq!(coming(&p), [ids[2], ids[1], ids[1], ids[2]]);
+        let (id, kind) = coming_at(&p, 0);
+        p.dequeue(id, kind);
+        assert_eq!(coming(&p), [ids[1], ids[1], ids[2]]);
+        assert_eq!(p.playback_queue.len(), 3);
+    }
+
+    #[test]
+    fn the_current_track_taken_out_plays_on() {
+        let (mut p, ids) = player_with(&["a", "b", "c"]);
+        let (a, kind) = coming_at(&p, 0);
+        start(&mut p); // it began while its menu was open
+        p.dequeue(a, kind);
+        assert_eq!(p.playing_song.as_ref().unwrap().song_id, ids[0]);
+        assert_eq!(coming(&p), [ids[1], ids[2]]);
+        assert_eq!(go(&mut p, false), Some(ids[1]));
+    }
+
+    #[test]
+    fn a_track_moved_to_next_comes_before_all_others() {
+        let (mut p, ids) = player_with(&["a", "b", "c", "d"]);
+        start(&mut p);
+        p.enqueue_next(ids[1]);
+        let (d, kind) = coming_at(&p, 3);
+        p.move_to_next(d, kind);
+        assert_eq!(coming(&p), [ids[3], ids[1], ids[1], ids[2]]);
+        let (b, kind) = coming_at(&p, 1);
+        p.move_to_next(b, kind);
+        assert_eq!(coming(&p), [ids[1], ids[3], ids[1], ids[2]]);
+    }
+
+    #[test]
+    fn clearing_what_comes_next_keeps_what_was_played() {
+        let (mut p, ids) = player_with(&["a", "b", "c"]);
+        start(&mut p);
+        go(&mut p, false); // on "b"
+        p.enqueue_next(ids[0]);
+        p.clear_up_next();
+        assert_eq!(coming(&p), []);
+        assert_eq!(p.playing_song.as_ref().unwrap().song_id, ids[1]);
+        assert_eq!(p.history.len(), 1);
+        p.enqueue(ids[2]);
+        assert_eq!(go(&mut p, false), Some(ids[2]));
     }
 
     #[test]

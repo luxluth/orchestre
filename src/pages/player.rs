@@ -125,6 +125,16 @@ pub enum PlayerUiMsg {
     ToggleShuffle,
     /// Jumps to this track of the queue.
     PlayQueued(uuid::Uuid, crate::orchestra::audio::QueueKind),
+    /// Puts this track of the queue before all the others.
+    MoveToNext(uuid::Uuid, crate::orchestra::audio::QueueKind),
+    /// Takes this track out of the queue.
+    Dequeue(uuid::Uuid, crate::orchestra::audio::QueueKind),
+    /// Plays these after the current track.
+    PlayNext(Vec<Id>),
+    /// Adds these at the end of the queue.
+    Enqueue(Vec<Id>),
+    /// Takes out of the queue what is still to play.
+    ClearUpNext,
     /// Off, then the track alone, then the whole queue.
     CycleLoop,
     MiniHover(bool),

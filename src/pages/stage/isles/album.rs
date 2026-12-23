@@ -27,7 +27,7 @@ use crate::{
     },
     pages::{
         TimeFormat,
-        stage::{IsleKind, StageMsg},
+        stage::{IsleKind, StageMsg, menu::with_menu},
     },
 };
 
@@ -136,19 +136,24 @@ pub(super) fn body(id: Id, room: Room, data: &StageData) -> Body {
             };
             keyed(
                 song.id,
-                track_row(
-                    number(n, fg),
-                    &song.title,
+                with_menu(
+                    track_row(
+                        number(n, fg),
+                        &song.title,
+                        None,
+                        (most > 0).then(|| play_bar(listening.plays(&song.id), most, fg)),
+                        &song.duration.format_into_2_digit_seconds_multiple_part(),
+                        playing == Some(song.id),
+                        fg,
+                        StageMsg::PlaySongs {
+                            songs: ids.clone(),
+                            start: i,
+                            shuffle: false,
+                        },
+                    ),
+                    song.id,
                     None,
-                    (most > 0).then(|| play_bar(listening.plays(&song.id), most, fg)),
-                    &song.duration.format_into_2_digit_seconds_multiple_part(),
-                    playing == Some(song.id),
-                    fg,
-                    StageMsg::PlaySongs {
-                        songs: ids.clone(),
-                        start: i,
-                        shuffle: false,
-                    },
+                    from,
                 ),
             )
         }));

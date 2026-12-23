@@ -316,6 +316,10 @@ fn update(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
 fn handle(state: &mut Supervisor, msg: AppMsg) -> Option<Command<AppMsg>> {
     match msg {
         AppMsg::Stage(StageMsg::Player(msg)) => return handle(state, AppMsg::PlayerUi(msg)),
+        AppMsg::Stage(StageMsg::Pick(msg)) => {
+            state.stage.update(StageMsg::CloseMenu);
+            return handle(state, AppMsg::Stage(*msg));
+        }
         AppMsg::Stage(StageMsg::ToggleLike(song)) => {
             state
                 .listening
@@ -610,6 +614,15 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 PlayerUiMsg::PlayQueued(queue_id, kind) => {
                     send(GlobalPlayerCmd::PlayQueued { queue_id, kind })
                 }
+                PlayerUiMsg::MoveToNext(queue_id, kind) => {
+                    send(GlobalPlayerCmd::MoveToNext { queue_id, kind })
+                }
+                PlayerUiMsg::Dequeue(queue_id, kind) => {
+                    send(GlobalPlayerCmd::Dequeue { queue_id, kind })
+                }
+                PlayerUiMsg::PlayNext(songs) => send(GlobalPlayerCmd::EnqueueNext(songs)),
+                PlayerUiMsg::Enqueue(songs) => send(GlobalPlayerCmd::EnqueueMany(songs)),
+                PlayerUiMsg::ClearUpNext => send(GlobalPlayerCmd::ClearUpNext),
                 // Shown now rather than once the player has answered.
                 PlayerUiMsg::ToggleShuffle => state.player.snapshot.update(|snapshot| {
                     if let Some(snapshot) = snapshot {
