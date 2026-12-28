@@ -136,7 +136,8 @@ pub fn write(path: &Path, edit: &Edit) -> Result<(), Box<dyn Error + Send + Sync
         let file = fs::canonicalize(file)?;
         let copy = Copy::of(&file)?;
         fs::write(&copy.0, text)?;
-        File::open(&copy.0)?.sync_all()?;
+        // Windows only flushes a file that is open for writing.
+        OpenOptions::new().write(true).open(&copy.0)?.sync_all()?;
         copy.take_the_place_of(&file)?;
         edit.lyrics = None;
     }
