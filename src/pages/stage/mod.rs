@@ -21,8 +21,8 @@ use std::{
 };
 
 use mtk::{
-    AlignItems, BoxShadow, CursorIcon, Edges, Ellipsis, Lens, ObjectFit, Overflow, PointerEvents,
-    PositionStrategy, Size, Style, SvgData, TextStyle, TransitionProperty,
+    ActionButtonsStyle, AlignItems, BoxShadow, CursorIcon, Edges, Ellipsis, Lens, ObjectFit,
+    Overflow, PointerEvents, PositionStrategy, Size, Style, SvgData, TextStyle, TransitionProperty,
     animation::{Curve, Keyframes},
     rgba,
     text_property::FontWeight,
@@ -1446,6 +1446,12 @@ fn top_bar(
 ) -> impl View<StageState, Message = StageMsg> + use<> {
     let fg = theme.fg();
     let library = data.library.clone();
+    // The caption buttons of Windows fill the bar up to the window's corner.
+    let (button_style, right_padding) = if cfg!(target_os = "windows") {
+        (ActionButtonsStyle::Windows, 0.)
+    } else {
+        (ActionButtonsStyle::Circles, PAD + GAP / 2.)
+    };
     let add = row((
         icon(icons::PLUS, fg, 14.),
         text("Add").style(Style::new().set_text_style(label(13., FontWeight::MEDIUM, fg))),
@@ -1504,6 +1510,7 @@ fn top_bar(
             // LEFT ACTIONS BUTTONS
             action_buttons()
                 .buttons(&state.os_header_layout.left_buttons())
+                .button_style(button_style)
                 .dominant_color(fg),
             svg(SvgData::from_str(BANNER).unwrap())
                 .color(fg)
@@ -1534,6 +1541,7 @@ fn top_bar(
             // RIGHT ACTIONS BUTTONS
             action_buttons()
                 .buttons(&state.os_header_layout.right_buttons())
+                .button_style(button_style)
                 .dominant_color(fg),
         ))
         .style(
@@ -1546,7 +1554,7 @@ fn top_bar(
                 .padding(
                     Edges::all(0.)
                         .left(PAD + GAP / 2. + 4.)
-                        .right(PAD + GAP / 2.),
+                        .right(right_padding),
                 ),
         ),
     )
