@@ -194,7 +194,7 @@ pub struct AudioOutput {
 
 #[allow(dead_code)]
 /// A mocked platform
-struct StubPlatform {
+pub struct StubPlatform {
     sx: mpsc::Sender<PlatformCommand>,
 }
 
