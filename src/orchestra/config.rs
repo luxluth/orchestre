@@ -4,7 +4,7 @@
 //! # ~/.config/orchestre/orchestre.conf
 //! music_dir = /home/me/Music
 //! music_dir = /mnt/nas/Albums
-//! tuning_432 = true
+//! tuning_432 = false
 //! level_loudness = true
 //! accent_from_cover = true
 //! theme = system
@@ -67,7 +67,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             music_dirs: Vec::new(),
-            tuning_432: true,
+            tuning_432: false,
             level_loudness: true,
             accent_from_cover: true,
             theme: ThemeChoice::System,
@@ -202,12 +202,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tuning_432_defaults_to_on() {
-        assert!(Config::default().tuning_432);
-        assert!(Config::parse("music_dir = /x\n").tuning_432);
-        assert!(!Config::parse("tuning_432 = false\n").tuning_432);
+    fn tuning_432_is_off_unless_set() {
+        assert!(!Config::default().tuning_432);
+        assert!(!Config::parse("music_dir = /x\n").tuning_432);
+        assert!(Config::parse("tuning_432 = true\n").tuning_432);
         assert!(
-            Config::parse("tuning_432 = nope\n").tuning_432,
+            !Config::parse("tuning_432 = nope\n").tuning_432,
             "invalid keeps default"
         );
     }
@@ -222,7 +222,7 @@ mod tests {
     #[test]
     fn round_trip() {
         let mut config = Config::default();
-        config.tuning_432 = false;
+        config.tuning_432 = true;
         config.accent_from_cover = false;
         config.level_loudness = false;
         config.theme = ThemeChoice::Light;

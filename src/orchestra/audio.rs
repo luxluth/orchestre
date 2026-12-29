@@ -228,7 +228,7 @@ impl MusicPlayer {
                 tx: sx.clone(),
                 output: None,
                 next_token: 0,
-                tuning_432: true,
+                tuning_432: false,
                 agc_enabled: Arc::new(AtomicBool::new(true)),
                 orchestra: None,
                 progress_ref: Arc::new(AtomicU64::new(0)),
