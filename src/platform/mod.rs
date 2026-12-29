@@ -16,7 +16,13 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub type CurrentPlatform = linux::LinuxPlatform;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
+mod windows;
+
+#[cfg(target_os = "windows")]
+pub type CurrentPlatform = windows::WindowsPlatform;
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub type CurrentPlatform = StubPlatform;
 
 #[derive(Clone)]

@@ -124,6 +124,20 @@ tokio = { version = "1.54.2", features = ["rt", "sync", "macros"] }
 pipewire = "0.10.1"
 cpal = { version = "0.18", features = ["pipewire"] }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = [
+  "Foundation",
+  "Media_Playback",
+  "Storage_Streams",
+  "Win32_Devices_FunctionDiscovery",
+  "Win32_Media_Audio",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
+  "Win32_UI_Shell_PropertiesSystem",
+] }
+# What `windows::core::implement` expands to names it.
+windows-core = "0.62"
+
 [features]
 default = []
 debug = ["mtk-rs/debugger"]
