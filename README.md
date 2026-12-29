@@ -68,6 +68,19 @@ The settings are behind the gear. They are also in a text file you can edit:
 - Linux: `~/.config/orchestre/orchestre.conf`
 - Windows: `%APPDATA%\orchestre\orchestre.conf`
 
+## Roadmap
+
+Everything should stay fast and snappy. With that in mind, what comes next:
+
+- [ ] **Automatic playlists**, made from rules you combine: by genre, by artist,
+      by what you like or play the most.
+- [ ] **Marks** of your own on tracks, to filter the library with.
+- [ ] **Opus** files.
+
+Do you want to work on one of these, or do you have another idea?
+[Open an issue](https://github.com/luxluth/orchestre/issues) to talk about it
+first.
+
 ## Build from source
 
 You need a recent stable [Rust](https://rustup.rs). On Debian and Ubuntu, also
