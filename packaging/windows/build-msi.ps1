@@ -2,7 +2,9 @@
 # Pass -NoBuild to package an existing executable, target/release/orchestre.exe
 # unless -Exe names another.
 #
-# Needs WiX 5: dotnet tool install --global wix --version 5.0.2
+# Needs WiX 5 and its dialogs:
+#   dotnet tool install --global wix --version 5.0.2
+#   wix extension add --global WixToolset.UI.wixext/5.0.2
 param(
     [switch]$NoBuild,
     [string]$Exe = "target/release/orchestre.exe"
@@ -23,11 +25,18 @@ if (-not $NoBuild) {
 }
 if (-not (Test-Path $Exe)) { throw "$Exe not found" }
 
+# The installer shows the license as RTF.
+New-Item -ItemType Directory -Force build | Out-Null
+$rtf = (Get-Content LICENSE) -replace '([\\{}])', '\$1' -join "\par`r`n"
+Set-Content build/license.rtf "{\rtf1\ansi\deff0{\fonttbl{\f0 Tahoma;}}\f0\fs16`r`n$rtf}" -Encoding ascii
+
 $output = "build/orchestre-$version-windows-x86_64.msi"
-wix build packaging/windows/orchestre.wxs `
+wix build packaging/windows/orchestre.wxs packaging/windows/ui.wxs `
     -arch x64 `
+    -ext WixToolset.UI.wixext `
     -bindpath packaging/windows `
     -d "Version=$msiVersion" `
+    -d "License=build/license.rtf" `
     -d "Exe=$((Resolve-Path $Exe).Path)" `
     -pdbtype none `
     -out $output

@@ -125,7 +125,9 @@ jobs:
 
       - name: Install WiX
         # The last version without the maintenance fee.
-        run: dotnet tool install --global wix --version 5.0.2
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add --global WixToolset.UI.wixext/5.0.2
 
       - name: MSI
         run: ./packaging/windows/build-msi.ps1

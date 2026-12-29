@@ -18,6 +18,7 @@
         AllowSameVersionUpgrades="yes"
         DowngradeErrorMessage="A newer version of Orchestre is already installed." />
     <MediaTemplate EmbedCab="yes" />
+    <UIRef Id="OrchestreUI" />
 
     <Icon Id="orchestre.ico" SourceFile="orchestre.ico" />
     <Property Id="ARPPRODUCTICON" Value="orchestre.ico" />
