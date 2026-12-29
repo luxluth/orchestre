@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Built by build-msi.ps1, which gives Version and Exe. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- For the current user only: nothing here needs an administrator.
+       The upgrade code is how a version finds the one it replaces: it must
+       never change. -->
+  <Package
+      Name="Orchestre"
+      Manufacturer="luxluth"
+      Version="$(Version)"
+      UpgradeCode="D72F3BA8-8069-4D82-8DB0-0357FF94383E"
+      Scope="perUser">
+    <SummaryInformation Description="The only music player you'll ever need" />
+
+    <!-- An MSI version has no pre-release part: every beta of 1.0.0 is 1.0.0,
+         and has to replace the one before. -->
+    <MajorUpgrade
+        AllowSameVersionUpgrades="yes"
+        DowngradeErrorMessage="A newer version of Orchestre is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="orchestre.ico" SourceFile="orchestre.ico" />
+    <Property Id="ARPPRODUCTICON" Value="orchestre.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/luxluth/orchestre" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Orchestre" />
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main">
+      <Component Id="App" Directory="INSTALLFOLDER" Guid="ECE131A0-2FFD-4972-9DB2-F79069A5A8B3">
+        <File Id="orchestre.exe" Name="orchestre.exe" Source="$(Exe)" />
+        <!-- What is installed for one user is known by a registry value. -->
+        <RegistryValue
+            Root="HKCU"
+            Key="Software\luxluth\Orchestre"
+            Name="Installed"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <!-- Left alone unless it is empty. -->
+        <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+      </Component>
+
+      <Component Id="StartMenu" Directory="ProgramMenuFolder" Guid="7D16FC5F-69E7-40B7-B9CC-BF6EA4486779">
+        <Shortcut
+            Id="StartMenuShortcut"
+            Name="Orchestre"
+            Description="The only music player you'll ever need"
+            Target="[INSTALLFOLDER]orchestre.exe"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="orchestre.ico">
+          <!-- `APP_ID` in src/platform/windows/mod.rs: by it, the media panel
+               knows the name and the icon of the app. -->
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="luxluth.Orchestre" />
+        </Shortcut>
+        <RegistryValue
+            Root="HKCU"
+            Key="Software\luxluth\Orchestre"
+            Name="StartMenu"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
+      </Component>
+    </Feature>
+  </Package>
+</Wix>

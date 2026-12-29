@@ -1,3 +1,6 @@
+// A release opens no console behind its window on Windows.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::{
     sync::{Arc, atomic::AtomicU64, mpsc::Sender},
     time::{Duration, Instant},
