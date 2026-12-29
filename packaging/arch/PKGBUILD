@@ -14,6 +14,7 @@ depends=(
   'freetype2'
   'glibc'
   'libgcc'
+  'libpipewire'
   'libxkbcommon'
   'vulkan-icd-loader'
   'wayland'
