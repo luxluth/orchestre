@@ -146,7 +146,7 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Create or update pre-release
+      - name: Create or update release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -157,8 +157,11 @@ jobs:
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
+            # 1.0.0-beta.1 is a pre-release, 1.0.0 is not.
+            prerelease=false
+            if [[ "$VERSION" == *-* ]]; then prerelease=true; fi
             gh release create "$TAG" dist/* \
-              --prerelease \
+              --prerelease="$prerelease" \
               --title "Orchestre $VERSION" \
               --generate-notes \
               --verify-tag
