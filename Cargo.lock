@@ -667,7 +667,7 @@ checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
 dependencies = [
  "serde",
  "termcolor",
- "unicode-width 0.2.3",
+ "unicode-width 0.1.14",
 ]
 
 [[package]]
@@ -1371,17 +1371,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed"
 
 [[package]]
-name = "futures-macro"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
 name = "futures-task"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1394,7 +1383,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
  "futures-core",
- "futures-macro",
  "futures-task",
  "pin-project-lite",
  "slab",
@@ -2559,7 +2547,7 @@ dependencies = [
 [[package]]
 name = "mtk-layout"
 version = "0.1.0-beta.4"
-source = "git+https://github.com/luxluth/mtk.git?branch=master#25c46c19d349df41038a492e7c13c04999f94c59"
+source = "git+https://github.com/luxluth/mtk.git?branch=master#c6378f263e5331132956fa2eb3f891fab8b300fc"
 dependencies = [
  "taffy",
 ]
@@ -2567,7 +2555,7 @@ dependencies = [
 [[package]]
 name = "mtk-macro"
 version = "0.1.0-beta.4"
-source = "git+https://github.com/luxluth/mtk.git?branch=master#25c46c19d349df41038a492e7c13c04999f94c59"
+source = "git+https://github.com/luxluth/mtk.git?branch=master#c6378f263e5331132956fa2eb3f891fab8b300fc"
 dependencies = [
  "quote",
  "syn 3.0.10",
@@ -2576,10 +2564,12 @@ dependencies = [
 [[package]]
 name = "mtk-platform"
 version = "0.1.0-beta.4"
-source = "git+https://github.com/luxluth/mtk.git?branch=master#25c46c19d349df41038a492e7c13c04999f94c59"
+source = "git+https://github.com/luxluth/mtk.git?branch=master#c6378f263e5331132956fa2eb3f891fab8b300fc"
 dependencies = [
  "bitflags 2.13.2",
+ "futures-util",
  "log",
+ "mtk-rs",
  "tokio",
  "windows 0.101.0",
  "windows-time",
@@ -2589,7 +2579,7 @@ dependencies = [
 [[package]]
 name = "mtk-rs"
 version = "0.1.0-beta.4"
-source = "git+https://github.com/luxluth/mtk.git?branch=master#25c46c19d349df41038a492e7c13c04999f94c59"
+source = "git+https://github.com/luxluth/mtk.git?branch=master#c6378f263e5331132956fa2eb3f891fab8b300fc"
 dependencies = [
  "accesskit",
  "bytemuck",
@@ -3119,7 +3109,6 @@ dependencies = [
  "cpal",
  "dirs",
  "env_logger",
- "futures-util",
  "fuzzy-matcher",
  "image",
  "kmeans_colors",
@@ -3134,14 +3123,12 @@ dependencies = [
  "rand 0.10.5",
  "rfd",
  "rodio",
- "tokio",
  "trash",
  "unicode-normalization",
  "uuid",
  "windows 0.101.0",
  "windows-core 0.101.0",
  "winresource",
- "zbus",
 ]
 
 [[package]]

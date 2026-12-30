@@ -21,8 +21,9 @@ use std::{
 };
 
 use mtk::{
-    ActionButtonsStyle, AlignItems, BoxShadow, CursorIcon, Edges, Ellipsis, Lens, ObjectFit,
-    Overflow, PointerEvents, PositionStrategy, Size, Style, SvgData, TextStyle, TransitionProperty,
+    ActionButtonsStyle, AlignItems, BoxShadow, ButtonSide, CursorIcon, Edges, Ellipsis, Lens,
+    ObjectFit, Overflow, PointerEvents, PositionStrategy, Size, Style, SvgData, TextStyle,
+    TransitionProperty,
     animation::{Curve, Keyframes},
     rgba,
     text_property::FontWeight,
@@ -50,7 +51,6 @@ use crate::{
         BANNER, BAR_HEIGHT, Theme,
         player::{FLIGHT, PlayerUiMsg},
     },
-    platform::HeaderLayout,
 };
 
 /// Room between the stage's edge and the isles, on top of half a gap.
@@ -226,8 +226,6 @@ pub struct StageState {
     animate: bool,
     /// `layout.conf` as last written, to write it only when it changes.
     saved: String,
-    /// Layout wanted be the desktop environment
-    pub os_header_layout: HeaderLayout,
 }
 
 impl Default for StageState {
@@ -270,7 +268,6 @@ impl StageState {
             notice: Notice::default(),
             query: String::new(),
             animate: true,
-            os_header_layout: HeaderLayout::default(),
         }
     }
 }
@@ -1509,7 +1506,7 @@ fn top_bar(
         row((
             // LEFT ACTIONS BUTTONS
             action_buttons()
-                .buttons(&state.os_header_layout.left_buttons())
+                .system_buttons(ButtonSide::Left)
                 .button_style(button_style)
                 .dominant_color(fg),
             svg(SvgData::from_str(BANNER).unwrap())
@@ -1540,7 +1537,7 @@ fn top_bar(
             gear,
             // RIGHT ACTIONS BUTTONS
             action_buttons()
-                .buttons(&state.os_header_layout.right_buttons())
+                .system_buttons(ButtonSide::Right)
                 .button_style(button_style)
                 .dominant_color(fg),
         ))

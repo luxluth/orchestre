@@ -13,7 +13,7 @@ mod pages;
 mod platform;
 mod widgets;
 
-use mtk_platform::media;
+use mtk_platform::{media, settings};
 
 use mtk::{
     Lens, PageTransition, Size, Style, ViewStyleExt,
@@ -308,10 +308,7 @@ fn only_signals(msg: &AppMsg) -> bool {
                 | StageMsg::LyricsFollow
                 | StageMsg::LyricHeight(..)
         ),
-        AppMsg::Platform(msg) => !matches!(
-            msg,
-            PlatformMessage::ColorSchemeChanged(_) | PlatformMessage::ButtonLayoutChanged(_)
-        ),
+        AppMsg::Platform(_) => true,
         _ => false,
     }
 }
@@ -761,20 +758,6 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                     | media::Event::Raise
                     | media::Event::Quit => {}
                 },
-                PlatformMessage::ColorSchemeChanged(color_scheme) => {
-                    let theme = match color_scheme {
-                        platform::ColorScheme::Dark => Theme::Dark,
-                        platform::ColorScheme::Light | platform::ColorScheme::NoPreference => {
-                            Theme::Light
-                        }
-                    };
-
-                    state.system_theme = theme;
-                    state.theme = theme_in_effect(&state.config, theme);
-                }
-                PlatformMessage::ButtonLayoutChanged(hl) => {
-                    state.stage.os_header_layout = hl;
-                }
                 PlatformMessage::OutputDeviceChanged(device) => {
                     state.output_device = Some(device);
                 }
@@ -808,8 +791,8 @@ fn app(state: &Supervisor) -> impl View<Supervisor, Message = AppMsg> + use<> {
         .on_global_key_down(|_, k| k.is_escape().then_some(AppMsg::Escape))
         .on_theme_changed(|_, theme| {
             Some(AppMsg::SystemTheme(match theme {
-                mtk::winit::window::Theme::Dark => Theme::Dark,
-                mtk::winit::window::Theme::Light => Theme::Light,
+                Some(mtk::Theme::Dark) => Theme::Dark,
+                Some(mtk::Theme::Light) | None => Theme::Light,
             }))
         });
 
@@ -915,6 +898,7 @@ fn main() {
     window = fonts::Font::InterVariable.load(window);
     window = fonts::Font::NotoSansCJK.load(window);
 
+    settings::watch(window.system_handle());
     platform::spawn(window.handle());
     let handle = window.handle();
     media_events.listen(move |event| {
