@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use mtk::{
     AlignItems, BoxShadow, Color, Edges, JustifyContent, ObjectFit, Overflow, PositionStrategy,
-    Size, Style, TextStyle, TransitionProperty,
+    Size, Style, TextStyle, TransitionProperty, VerticalAlignment,
     animation::{Curve, Keyframes},
     text_property::{Alignment, FontWeight},
     ui::{
@@ -19,7 +19,7 @@ use super::{
     lyrics,
 };
 use crate::{
-    fonts::Font::Iosevka,
+    fonts::Font::{InterVariable, Iosevka},
     icons,
     orchestra::{Orchestra, audio::LoopMode},
     pages::{
@@ -109,6 +109,33 @@ fn beside_width(room: Room) -> f32 {
     (room.h - info_height(room) - 20.).min(room.w * 0.4).max(0.)
 }
 
+fn format(np: &NowPlaying, fg: Color) -> impl View<StageState, Message = StageMsg> + use<> {
+    row((line(
+        &np.format,
+        TextStyle::new()
+            .font_size(11.)
+            .font_family(InterVariable.name())
+            .weight(FontWeight::BOLD)
+            .color(fg)
+            .alignment(Alignment::Center)
+            .vertical_alignment(VerticalAlignment::Center)
+            .wrap(false),
+    )
+    .style(
+        Style::new()
+            .background(fg.with_alphaf(0.2))
+            .corner_radius(8.)
+            .padding(Edges::lr(8.))
+            .width(Size::Fit),
+    ),))
+    .style(
+        Style::new()
+            .width(Size::percent(1.))
+            .align_items(AlignItems::Center)
+            .justify_content(JustifyContent::Center),
+    )
+}
+
 /// The isle without the lyrics, which `beside_lyrics` leaves room for.
 fn track(room: Room, data: &StageData, beside_lyrics: bool) -> Body {
     let state = &data.player;
@@ -136,6 +163,7 @@ fn track(room: Room, data: &StageData, beside_lyrics: bool) -> Body {
             column((
                 credits(&np, fg, title, room.id, orchestra),
                 timeline(state, np.duration, fg),
+                format(&np, fg),
                 controls(state, fg, liked, col),
             ))
             .style(Style::new().width(Size::Fill).gap(4.)),
@@ -160,6 +188,7 @@ fn track(room: Room, data: &StageData, beside_lyrics: bool) -> Body {
             column((
                 credits(&np, fg, title, room.id, orchestra),
                 timeline(state, np.duration, fg),
+                format(&np, fg),
                 controls(state, fg, liked, side),
             ))
             .style(Style::new().width(Size::Fill).gap(4.)),
@@ -183,6 +212,7 @@ fn track(room: Room, data: &StageData, beside_lyrics: bool) -> Body {
                 credits(&np, fg, title, room.id, orchestra),
                 spacer().style(Style::new().height(Size::Fill)),
                 timeline(state, np.duration, fg),
+                format(&np, fg),
                 controls(state, fg, liked, w - side - 18.),
             ))
             .style(Style::new().width(Size::Fill).height(Size::Fill)),
@@ -206,6 +236,7 @@ fn track(room: Room, data: &StageData, beside_lyrics: bool) -> Body {
         column((
             credits(&np, fg, title, room.id, orchestra),
             timeline(state, np.duration, fg),
+            format(&np, fg),
             controls(state, fg, liked, w),
         ))
         .style(Style::new().width(Size::Fill).gap(4.).flex_shrink(0.)),
@@ -440,14 +471,6 @@ fn credits(
                 .width(Size::Fill)
                 .gap(6.)
                 .overflow(Overflow::Hidden),
-        ),
-        line(
-            &np.format,
-            TextStyle::new()
-                .font_size(11.)
-                .font_family(Iosevka.name())
-                .color(fg.with_alpha(100))
-                .wrap(false),
         ),
     ))
     .style(Style::new().width(Size::Fill).gap(3.).flex_shrink(0.))
