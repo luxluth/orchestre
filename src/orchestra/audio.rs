@@ -194,6 +194,9 @@ pub struct PlayerSnapshot {
     pub volume: f32,
     pub is_shuffled: bool,
     pub loop_mode: LoopMode,
+    /// Whether there is a track to skip to: looping, the queue has one past
+    /// its end.
+    pub has_next: bool,
     /// What plays after the current track, in order: the tracks queued to
     /// play next first, then the rest of the queue.
     pub up_next: Arc<Vec<(QueueItem, QueueKind)>>,
@@ -247,6 +250,7 @@ impl MusicPlayer {
             volume: self.volume,
             is_shuffled: self.is_shuffled,
             loop_mode: self.loop_mode,
+            has_next: self.peek_next(false).is_some(),
             up_next: Arc::new(
                 self.queue(QueueKind::Override)
                     .map(|item| (*item, QueueKind::Override))

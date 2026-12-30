@@ -109,7 +109,8 @@ fn describe(device: &IMMDevice) -> Result<AudioOutput> {
 fn text(properties: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> {
     // SAFETY: the key lives through the call.
     let value = unsafe { properties.GetValue(key) }.ok()?;
-    BSTR::try_from(&value).ok().map(|text| text.to_string())
+    let text = BSTR::try_from(&value).ok()?;
+    Some(String::from_utf16_lossy(&text))
 }
 
 fn number(properties: &IPropertyStore, key: &PROPERTYKEY) -> Option<u32> {

@@ -13,6 +13,8 @@ mod pages;
 mod platform;
 mod widgets;
 
+use mtk_platform::media;
+
 use mtk::{
     Lens, PageTransition, Size, Style, ViewStyleExt,
     command::Command,
@@ -46,7 +48,7 @@ use crate::{
             settings::SettingsMsg,
         },
     },
-    platform::{AudioOutput, Platform, PlatformCommand, PlatformMessage, init_platform},
+    platform::{AudioOutput, NowPlaying, PlatformMessage},
 };
 
 #[derive(Clone)]
@@ -98,7 +100,7 @@ const INITIAL_TITLE: &str = "Orchestre";
 #[derive(Lens)]
 pub struct Supervisor {
     current_page: Page,
-    pub platform_sx: Sender<platform::PlatformCommand>,
+    now_playing: NowPlaying,
     pub mu_sx: Sender<MuCommand>,
     pub mp_sx: Sender<GlobalPlayerCmd>,
     pub progress: Duration,
@@ -564,9 +566,7 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
                 let _ = state
                     .mp_sx
                     .send(GlobalPlayerCmd::SetOrchestra(orch.clone()));
-                let _ = state
-                    .platform_sx
-                    .send(PlatformCommand::LibraryUpdate(orch.clone()));
+                state.now_playing.set_library(&orch);
 
                 state.landing.log = None;
                 state.landing.is_indexing = true;
@@ -650,15 +650,14 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
         },
         AppMsg::Player(player_msg) => match player_msg {
             PlayerMsg::Tick(duration) => {
-                let _ = state.platform_sx.send(PlatformCommand::Tick(duration));
+                state.now_playing.tick(duration);
                 state.progress = duration;
                 state.player.elapsed.set(duration);
                 hear(state);
             }
             PlayerMsg::State(snapshot) => {
-                let _ = state
-                    .platform_sx
-                    .send(PlatformCommand::State(snapshot.clone()));
+                let library = state.library.get_untracked();
+                state.now_playing.set_state(&snapshot, &library.orchestra);
 
                 state.progress = snapshot.elapsed;
                 state.player.elapsed.set(snapshot.elapsed);
@@ -741,20 +740,27 @@ fn apply(state: &mut Supervisor, msg: AppMsg) {
             };
 
             match platform_message {
-                PlatformMessage::Play => send(GlobalPlayerCmd::Play),
-                PlatformMessage::Pause => send(GlobalPlayerCmd::Pause),
-                PlatformMessage::PlayPause => send(GlobalPlayerCmd::TogglePlayPause),
-                PlatformMessage::Next => send(GlobalPlayerCmd::Next),
-                PlatformMessage::Previous => send(GlobalPlayerCmd::Previous),
-                PlatformMessage::Seek(position) => send(GlobalPlayerCmd::Seek(position)),
-                PlatformMessage::SetVolume(volume) => {
-                    send(GlobalPlayerCmd::SetVolume(volume));
-                    state.player.volume.set(volume);
-                }
-                PlatformMessage::Shuffle(shuffle_enabled) => {
-                    send(GlobalPlayerCmd::SetShuffle(shuffle_enabled))
-                }
-                PlatformMessage::SetLoopMode(mode) => send(GlobalPlayerCmd::SetLoopMode(mode)),
+                PlatformMessage::Media(event) => match event {
+                    media::Event::Play => send(GlobalPlayerCmd::Play),
+                    media::Event::Pause => send(GlobalPlayerCmd::Pause),
+                    media::Event::PlayPause => send(GlobalPlayerCmd::TogglePlayPause),
+                    media::Event::Next => send(GlobalPlayerCmd::Next),
+                    media::Event::Previous => send(GlobalPlayerCmd::Previous),
+                    media::Event::Seek(position) => send(GlobalPlayerCmd::Seek(position)),
+                    media::Event::SetVolume(volume) => {
+                        send(GlobalPlayerCmd::SetVolume(volume));
+                        state.player.volume.set(volume);
+                    }
+                    media::Event::SetShuffle(shuffle) => send(GlobalPlayerCmd::SetShuffle(shuffle)),
+                    media::Event::SetRepeat(repeat) => {
+                        send(GlobalPlayerCmd::SetLoopMode(repeat.into()))
+                    }
+                    // Not offered: see `NowPlaying`.
+                    media::Event::Stop
+                    | media::Event::SetRate(_)
+                    | media::Event::Raise
+                    | media::Event::Quit => {}
+                },
                 PlatformMessage::ColorSchemeChanged(color_scheme) => {
                     let theme = match color_scheme {
                         platform::ColorScheme::Dark => Theme::Dark,
@@ -856,16 +862,17 @@ fn main() {
     let (width, height) = (1200, 780);
 
     let mu = Mu::new();
-    let platform = init_platform();
+    // Before any window: it goes on the taskbar as this app.
+    platform::APP.register();
+    let (media_session, media_events) = media::session(platform::APP);
     let (music_player, mp_sx) = MusicPlayer::new();
     let mu_sx = mu.sender();
-    let platform_sx = platform.sender();
 
     let config = Config::load();
     let orchestra_mgr = Supervisor {
         mu_sx,
         mp_sx,
-        platform_sx,
+        now_playing: NowPlaying::new(media_session),
         window_title: INITIAL_TITLE.to_string(),
         progress: Duration::from_secs(0),
         progress_raw: Arc::new(AtomicU64::new(0)),
@@ -908,7 +915,11 @@ fn main() {
     window = fonts::Font::InterVariable.load(window);
     window = fonts::Font::NotoSansCJK.load(window);
 
-    platform.spawn(window.handle());
+    platform::spawn(window.handle());
+    let handle = window.handle();
+    media_events.listen(move |event| {
+        let _ = handle.send(PlatformMessage::Media(event).into());
+    });
     mu.spawn(window.handle());
     music_player.spawn(window.handle(), progress_ref);
 

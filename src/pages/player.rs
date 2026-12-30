@@ -585,6 +585,7 @@ mod tests {
             volume: 0.5,
             is_shuffled: false,
             loop_mode: LoopMode::Off,
+            has_next: true,
             up_next: queue(),
         };
         state.snapshot.set(Some(report.clone()));

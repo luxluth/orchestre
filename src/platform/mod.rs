@@ -1,65 +1,45 @@
-use std::{
-    sync::{Arc, mpsc},
-    time::Duration,
-};
-
 use mtk::{ActionButton, windowing::WindowHandle};
-
-use crate::orchestra::{
-    Orchestra,
-    audio::{LoopMode, PlayerSnapshot},
-};
+use mtk_platform::{App, media};
 
 #[cfg(target_os = "linux")]
 mod linux;
-
-#[cfg(target_os = "linux")]
-pub type CurrentPlatform = linux::LinuxPlatform;
-
+mod now_playing;
 #[cfg(target_os = "windows")]
 mod windows;
 
-#[cfg(target_os = "windows")]
-pub type CurrentPlatform = windows::WindowsPlatform;
+pub use now_playing::NowPlaying;
 
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
-pub type CurrentPlatform = StubPlatform;
+/// Who the app is to the system. The id for Windows is also the one of the
+/// shortcut in `packaging/windows/orchestre.wxs`.
+pub const APP: App = App {
+    name: "Orchestre",
+    desktop_entry: "orchestre",
+    windows_id: "luxluth.Orchestre",
+};
 
 #[derive(Clone)]
 pub enum PlatformMessage {
-    Play,
-    Pause,
-    PlayPause,
-    Next,
-    Previous,
-    SetVolume(f32),
-    Seek(Duration),
+    Media(media::Event),
     ColorSchemeChanged(ColorScheme),
-    Shuffle(bool),
-    SetLoopMode(LoopMode),
     ButtonLayoutChanged(HeaderLayout),
     OutputDeviceChanged(AudioOutput),
     OutputDisconnected,
 }
 
-#[derive(Debug)]
-pub enum PlatformCommand {
-    State(PlayerSnapshot),
-    LibraryUpdate(Arc<Orchestra>),
-    Tick(Duration),
-}
-
-/// Represent the glue between some platform specifics and the app
-pub trait Platform {
-    /// May construct some stuff
-    fn init() -> Self;
-    /// Start the platform worker
-    fn spawn<M>(self, handle: WindowHandle<M>)
-    where
-        M: From<PlatformMessage> + Send + 'static;
-
-    /// Get a sender to communicate with the platform
-    fn sender(&self) -> mpsc::Sender<PlatformCommand>;
+/// Watches the settings and the audio output of the system.
+pub fn spawn<M>(handle: WindowHandle<M>)
+where
+    M: From<PlatformMessage> + Send + 'static,
+{
+    #[cfg(target_os = "linux")]
+    linux::spawn(handle);
+    #[cfg(target_os = "windows")]
+    windows::spawn(handle);
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = handle;
+        eprintln!("[platform]: Unimplemented platform, some features may be unavailable");
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,35 +176,4 @@ pub struct AudioOutput {
     pub name: String,
     pub description: String,
     pub kind: OutputKind,
-}
-
-#[allow(dead_code)]
-/// A mocked platform
-pub struct StubPlatform {
-    sx: mpsc::Sender<PlatformCommand>,
-}
-
-impl Platform for StubPlatform {
-    fn init() -> Self {
-        let (sx, _) = mpsc::channel();
-        Self { sx }
-    }
-
-    fn spawn<M>(self, _: WindowHandle<M>)
-    where
-        M: From<PlatformMessage> + Send + 'static,
-    {
-        eprintln!("[platform]: Unimplemented platform, some features may be unavailable");
-        eprintln!("[platform]: stub platform is non spawnable");
-    }
-
-    fn sender(&self) -> mpsc::Sender<PlatformCommand> {
-        self.sx.clone()
-    }
-}
-
-/// Create a new platform affairs handler
-/// [StubPlatform] is returned if not implemented yet
-pub fn init_platform() -> CurrentPlatform {
-    CurrentPlatform::init()
 }
